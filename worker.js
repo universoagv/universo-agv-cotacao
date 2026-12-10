@@ -39,7 +39,13 @@ export default {
 
     if (u.pathname === "/api/health") {
       const c = cred(env);
-      return json({ ok: true, temLogin: !!c.login, temSenha: !!c.senha, temNavegador: !!env.BROWSER });
+      return json({
+        ok: true,
+        temLogin: !!c.login,
+        temSenha: !!c.senha,
+        temNavegador: !!env.BROWSER,
+        temKV: !!env.JOBS
+      });
     }
     if (u.pathname === "/api/diag") return diag(env, u);
     if (u.pathname === "/api/cotacao") return cotacao(req, env, ctx);
@@ -251,9 +257,10 @@ async function cotacao(req, env, ctx) {
   if (req.method === "GET") {
     const id = u.searchParams.get("id");
     if (!id) return json({ ok: false, mensagem: "id ausente" }, 400);
-    const hit = await caches.default.match("https://job/" + id);
-    if (!hit) return json({ ok: true, status: "pendente" });
-    const data = await hit.json();
+    if (!env.JOBS) return json({ ok: false, mensagem: "KV JOBS ausente" }, 500);
+
+    const data = await env.JOBS.get("job:" + id, "json");
+    if (!data) return json({ ok: true, status: "pendente" });
     return json(data);
   }
 
@@ -263,15 +270,18 @@ async function cotacao(req, env, ctx) {
   const cidade = String(body.cidade || "").trim();
   if (placa.length !== 7) return json({ ok: false, mensagem: "Placa invalida." }, 400);
   if (cidade.length < 2) return json({ ok: false, mensagem: "Cidade invalida." }, 400);
+  if (!env.JOBS) return json({ ok: false, mensagem: "KV JOBS ausente" }, 500);
 
   const jobId = crypto.randomUUID();
 
   ctx.waitUntil((async () => {
     let planos = [];
+    let erro = null;
     try {
       const r = await cotarTodos(env, placa, cidade, "PAULO");
       planos = r.filter((p) => p.valorMensal);
     } catch (e) {
+      erro = e.message;
       console.error("cotacao_falhou", e.message);
     }
 
@@ -282,15 +292,15 @@ async function cotacao(req, env, ctx) {
           status: "pronto",
           leadId: jobId,
           planos: [],
+          erro: erro,
           mensagem: "Sistema de cotacao fora do ar, um especialista vai te chamar no WhatsApp em 5 minutos."
         };
 
-    await caches.default.put(
-      "https://job/" + jobId,
-      new Response(JSON.stringify(resultado), {
-        headers: { "Content-Type": "application/json", "Cache-Control": "max-age=900" }
-      })
-    );
+    try {
+      await env.JOBS.put("job:" + jobId, JSON.stringify(resultado), { expirationTtl: 900 });
+    } catch (e) {
+      console.error("kv_put_falhou", e.message);
+    }
   })());
 
   return json({ ok: true, status: "pendente", jobId });
