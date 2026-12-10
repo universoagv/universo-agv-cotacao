@@ -168,21 +168,22 @@ async function lerValorPlano(page) {
 
 async function voltarParaPlanos(page, rel) {
   await clicarBotao(page, "Voltar");
-  await sleep(10000);
+  await sleep(8000);
 
-  let ok = await temSelectPlano(page);
-  if (ok) return true;
+  if (await temSelectPlano(page)) return true;
 
-  rel.selectsAposVoltar = await page.evaluate(() =>
-    Array.from(document.querySelectorAll("select")).map((s) => s.name).filter(Boolean)
-  );
-  rel.textoAposVoltar = await page.evaluate(() =>
-    (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 300)
-  );
+  await clicarBotao(page, "Continuar");
+  await sleep(8000);
 
-  await clicarBotao(page, "Voltar");
-  await sleep(10000);
-  ok = await temSelectPlano(page);
+  const ok = await temSelectPlano(page);
+  if (!ok && rel) {
+    rel.selectsAposVoltar = await page.evaluate(() =>
+      Array.from(document.querySelectorAll("select")).map((s) => s.name).filter(Boolean)
+    );
+    rel.textoAposVoltar = await page.evaluate(() =>
+      (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 300)
+    );
+  }
   return ok;
 }
 
@@ -199,9 +200,11 @@ async function fluxoCotacao(page, placa, cidade, consultor) {
 
   const planos = [];
   for (const p of PLANOS) {
-    if (!(await voltarParaPlanos(page, rel))) {
-      rel.parouEm = p.nome;
-      break;
+    if (!(await temSelectPlano(page))) {
+      if (!(await voltarParaPlanos(page, rel))) {
+        rel.parouEm = p.nome;
+        break;
+      }
     }
 
     const sel = await selecionarPlano(page, p.valor);
