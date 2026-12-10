@@ -30,6 +30,13 @@ function cred(env) {
   };
 }
 
+function titulo(s) {
+  return String(s || "")
+    .toLowerCase()
+    .replace(/(^|\\s)\\S/g, (l) => l.toUpperCase())
+    .trim();
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export default {
@@ -109,8 +116,8 @@ async function autocomplete(page, inputName, texto) {
     await page.click(sel);
     await page.click(sel, { clickCount: 3 });
     await page.keyboard.press("Backspace");
-    await page.type(sel, texto, { delay: 120 });
-    await sleep(3500);
+    await page.type(sel, texto, { delay: 150 });
+    await sleep(4000);
 
     const r = await page.evaluate(() => {
       const seletores = [
@@ -122,8 +129,9 @@ async function autocomplete(page, inputName, texto) {
       for (const s of seletores) {
         const itens = document.querySelectorAll(s);
         if (itens.length) {
+          const lista = Array.from(itens).slice(0, 5).map((i) => (i.textContent || "").trim().slice(0, 50));
           itens[0].click();
-          return { ok: true, total: itens.length };
+          return { ok: true, total: itens.length, escolhido: lista[0], opcoes: lista };
         }
       }
       return { ok: false, total: 0 };
@@ -170,40 +178,48 @@ async function lerValorPlano(page) {
   });
 }
 
-async function esperarSelectPlano(page, tentativas) {
-  for (let i = 0; i < (tentativas || 8); i++) {
-    try {
-      const ok = await page.evaluate(() => !!document.querySelector('[name="tipoCota_input"]'));
-      if (ok) return true;
-    } catch (e) {}
-    await sleep(3000);
-  }
-  return false;
-}
-
-async function tentarCotar(env, placa, cidade, consultor, plano) {
+async function cotarUmPlano(env, placa, cidade, consultor, plano) {
   let s;
   try {
     s = await abrirSessao(env);
+    const dbg = { cidadeDigitada: titulo(cidade) };
 
-    await autocomplete(s.page, "consultor_input", consultor);
-    await autocomplete(s.page, "municipioCirculacao_input", cidade);
-    await preencherPorNome(s.page, "placa", placa);
+    dbg.consultor = await autocomplete(s.page, "consultor_input", consultor);
+    dbg.municipio = await autocomplete(s.page, "municipioCirculacao_input", titulo(cidade));
+    dbg.placa = await preencherPorNome(s.page, "placa", placa);
+
+    dbg.valores = await s.page.evaluate(() => {
+      const g = (n) => {
+        const el = document.querySelector('[name="' + n + '"]');
+        return el ? el.value : null;
+      };
+      return {
+        consultor: g("consultor_input"),
+        consultorH: g("consultor_hinput"),
+        municipio: g("municipioCirculacao_input"),
+        municipioH: g("municipioCirculacao_hinput"),
+        placa: g("placa")
+      };
+    });
 
     await sleep(1500);
     await clicarBotao(s.page, "Continuar");
+    await sleep(8000);
 
-    const temSelect = await esperarSelectPlano(s.page, 8);
-    if (!temSelect) {
-      return { id: plano.valor, nome: plano.nome, erro: "select nao apareceu" };
-    }
+    dbg.texto1 = await s.page.evaluate(() =>
+      (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 500)
+    );
 
     const sel = await selecionarPlano(s.page, plano.valor);
-    if (!sel.ok) return { id: plano.valor, nome: plano.nome, erro: "select ausente" };
+    if (!sel.ok) return { id: plano.valor, nome: plano.nome, erro: "select ausente", dbg };
 
     await sleep(2000);
     await clicarBotao(s.page, "Continuar");
-    await sleep(8000);
+    await sleep(10000);
+
+    dbg.texto2 = await s.page.evaluate(() =>
+      (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 500)
+    );
 
     const v = await lerValorPlano(s.page);
 
@@ -212,23 +228,14 @@ async function tentarCotar(env, placa, cidade, consultor, plano) {
       nome: plano.nome,
       valorMensal: v.mensal,
       adesao: v.adesao,
-      coberturas: []
+      coberturas: [],
+      dbg
     };
   } catch (e) {
     return { id: plano.valor, nome: plano.nome, erro: e.message };
   } finally {
     if (s) await s.browser.close().catch(() => {});
   }
-}
-
-async function cotarUmPlano(env, placa, cidade, consultor, plano) {
-  let ultimo = null;
-  for (let t = 1; t <= 2; t++) {
-    ultimo = await tentarCotar(env, placa, cidade, consultor, plano);
-    if (ultimo.valorMensal) return ultimo;
-    await sleep(2000);
-  }
-  return ultimo;
 }
 
 async function cotarTodos(env, placa, cidade, consultor) {
@@ -258,7 +265,6 @@ async function cotacao(req, env, ctx) {
     const id = u.searchParams.get("id");
     if (!id) return json({ ok: false, mensagem: "id ausente" }, 400);
     if (!env.JOBS) return json({ ok: false, mensagem: "KV JOBS ausente" }, 500);
-
     const data = await env.JOBS.get("job:" + id, "json");
     if (!data) return json({ ok: true, status: "pendente" });
     return json(data);
@@ -304,4 +310,6 @@ async function cotacao(req, env, ctx) {
   })());
 
   return json({ ok: true, status: "pendente", jobId });
+}
+e, status: "pendente", jobId });
 }
