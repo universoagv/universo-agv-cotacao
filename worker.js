@@ -162,6 +162,15 @@ async function lerValorPlano(page) {
   });
 }
 
+async function esperarSelectPlano(page, tentativas) {
+  for (let i = 0; i < (tentativas || 8); i++) {
+    const ok = await page.evaluate(() => !!document.querySelector('[name="tipoCota_input"]'));
+    if (ok) return true;
+    await sleep(3000);
+  }
+  return false;
+}
+
 async function cotarUmPlano(env, placa, cidade, consultor, plano) {
   let s;
   try {
@@ -173,7 +182,11 @@ async function cotarUmPlano(env, placa, cidade, consultor, plano) {
 
     await sleep(1500);
     await clicarBotao(s.page, "Continuar");
-    await sleep(8000);
+
+    const temSelect = await esperarSelectPlano(s.page, 8);
+    if (!temSelect) {
+      return { id: plano.valor, nome: plano.nome, erro: "select nao apareceu" };
+    }
 
     const sel = await selecionarPlano(s.page, plano.valor);
     if (!sel.ok) return { id: plano.valor, nome: plano.nome, erro: "select ausente" };
