@@ -4,11 +4,7 @@ const BASE = "https://agv.evex7.com.br";
 const LOGIN = "/associacoes/login.faces";
 const SIM = "/associacoes/paginas/cotacaoApi/simulacao.faces";
 
-const PLANOS = [
-  { valor: "374", nome: "VEÍCULO LEVE BÁSICO" },
-  { valor: "376", nome: "VEÍCULO LEVE FLEX" },
-  { valor: "378", nome: "VEÍCULO LEVE PLENO" }
-];
+const PLANOS = ["BÁSICO", "FLEX", "PLENO"];
 
 const CORS = {
   "Access-Control-Allow-Origin": "*",
@@ -71,14 +67,14 @@ async function abrirSessao(env) {
   await page.setViewport({ width: 1366, height: 900 });
 
   await page.goto(BASE + LOGIN, { waitUntil: "networkidle2", timeout: 45000 });
-  await page.type("#identificador", c.login, { delay: 15 });
+  await page.type("#identificador", c.login, { delay: 20 });
   await Promise.all([
     page.waitForNavigation({ waitUntil: "networkidle2", timeout: 45000 }).catch(() => {}),
     page.click("button[name='botaoContinuar']")
   ]);
 
   await page.waitForSelector("#pwd", { timeout: 30000 });
-  await page.type("#pwd", c.senha, { delay: 15 });
+  await page.type("#pwd", c.senha, { delay: 20 });
   await Promise.all([
     page.waitForNavigation({ waitUntil: "networkidle2", timeout: 45000 }).catch(() => {}),
     page.click("button[name='botaoEntrar']")
@@ -92,7 +88,10 @@ async function abrirSessao(env) {
       .find((x) => /nova\s*simula/i.test(x.textContent || ""));
     if (b) b.click();
   });
-  await sleep(4000);
+  await sleep(5000);
+
+  const temCampo = await page.evaluate(() => !!document.querySelector('[name="consultor_input"]'));
+  if (!temCampo) throw new Error("tela de simulacao nao abriu");
 
   return { browser, page };
 }
@@ -154,15 +153,28 @@ async function clicarBotao(page, texto) {
   }, texto);
 }
 
-async function selecionarPlano(page, valor) {
-  return page.evaluate((v) => {
+async function selecionarPlanoPorTexto(page, trecho) {
+  return page.evaluate((t) => {
     const sel = document.querySelector('[name="tipoCota_input"]');
-    if (!sel) return { ok: false };
-    sel.value = v;
+    if (!sel) return { ok: false, motivo: "select ausente" };
+
+    const opcoes = Array.from(sel.options).map((o) => ({
+      v: o.value,
+      t: (o.textContent || "").trim()
+    }));
+
+    const opt = Array.from(sel.options).find((o) =>
+      (o.textContent || "").toUpperCase().includes(t.toUpperCase())
+    );
+
+    if (!opt) return { ok: false, motivo: "opcao nao encontrada", opcoes };
+
+    sel.value = opt.value;
     sel.dispatchEvent(new Event("change", { bubbles: true }));
     sel.dispatchEvent(new Event("blur", { bubbles: true }));
-    return { ok: true };
-  }, valor);
+
+    return { ok: true, valor: opt.value, texto: (opt.textContent || "").trim(), opcoes };
+  }, trecho);
 }
 
 async function lerValorPlano(page) {
@@ -170,7 +182,7 @@ async function lerValorPlano(page) {
     const t = (document.body.innerText || "").replace(/\s+/g, " ");
     const mensal = t.match(/Valor mensal estimado\s*R\$\s*([\d.]+,\d{2})/i);
     const adesao = t.match(/Participa[çc][ãa]o em evento\s*R\$\s*([\d.]+,\d{2})/i);
-    const num = (s) => (s ? Number(s.replace(/\./g, "").replace(",", ".")) : null);
+    const num = (s) => (s ? Number(s.replace(/\\./g, "").replace(",", ".")) : null);
     return {
       mensal: mensal ? num(mensal[1]) : null,
       adesao: adesao ? num(adesao[1]) : null
@@ -178,64 +190,60 @@ async function lerValorPlano(page) {
   });
 }
 
-async function cotarUmPlano(env, placa, cidade, consultor, plano) {
+async function tentarCotar(env, placa, cidade, consultor, nomePlano) {
   let s;
   try {
     s = await abrirSessao(env);
-    const dbg = { cidadeDigitada: titulo(cidade) };
+    const dbg = { cidadeDigitada: titulo(cidade), plano: nomePlano };
 
     dbg.consultor = await autocomplete(s.page, "consultor_input", consultor);
     dbg.municipio = await autocomplete(s.page, "municipioCirculacao_input", titulo(cidade));
     dbg.placa = await preencherPorNome(s.page, "placa", placa);
 
-    dbg.valores = await s.page.evaluate(() => {
-      const g = (n) => {
-        const el = document.querySelector('[name="' + n + '"]');
-        return el ? el.value : null;
-      };
-      return {
-        consultor: g("consultor_input"),
-        consultorH: g("consultor_hinput"),
-        municipio: g("municipioCirculacao_input"),
-        municipioH: g("municipioCirculacao_hinput"),
-        placa: g("placa")
-      };
-    });
-
     await sleep(1500);
     await clicarBotao(s.page, "Continuar");
     await sleep(8000);
 
-    dbg.texto1 = await s.page.evaluate(() =>
-      (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 500)
-    );
+    const sel = await selecionarPlanoPorTexto(s.page, nomePlano);
+    dbg.selecao = sel;
 
-    const sel = await selecionarPlano(s.page, plano.valor);
-    if (!sel.ok) return { id: plano.valor, nome: plano.nome, erro: "select ausente", dbg };
+    if (!sel.ok) {
+      return { nome: nomePlano, erro: sel.motivo, dbg };
+    }
 
     await sleep(2000);
     await clicarBotao(s.page, "Continuar");
     await sleep(10000);
 
-    dbg.texto2 = await s.page.evaluate(() =>
-      (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 500)
+    dbg.textoFinal = await s.page.evaluate(() =>
+      (document.body.innerText || "").replace(/\\s+/g, " ").slice(0, 400)
     );
 
     const v = await lerValorPlano(s.page);
 
     return {
-      id: plano.valor,
-      nome: plano.nome,
+      id: sel.valor,
+      nome: sel.texto.toUpperCase(),
       valorMensal: v.mensal,
       adesao: v.adesao,
       coberturas: [],
       dbg
     };
   } catch (e) {
-    return { id: plano.valor, nome: plano.nome, erro: e.message };
+    return { nome: nomePlano, erro: e.message };
   } finally {
     if (s) await s.browser.close().catch(() => {});
   }
+}
+
+async function cotarUmPlano(env, placa, cidade, consultor, nomePlano) {
+  let ultimo = null;
+  for (let t = 1; t <= 2; t++) {
+    ultimo = await tentarCotar(env, placa, cidade, consultor, nomePlano);
+    if (ultimo.valorMensal) return ultimo;
+    await sleep(2000);
+  }
+  return ultimo;
 }
 
 async function cotarTodos(env, placa, cidade, consultor) {
