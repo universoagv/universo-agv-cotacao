@@ -9,3 +9,7 @@ binding = "BROWSER"
 [vars]
 COTACAO_BASE_URL = "https://agv.evex7.com.br"
 ALLOWED_ORIGINS = "*"
+
+[[kv_namespaces]]
+binding = "JOBS"
+id = "70106f631c594d668314e53d7c5a4419"
