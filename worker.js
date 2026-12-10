@@ -139,10 +139,6 @@ async function clicarBotao(page, texto) {
   }, texto);
 }
 
-async function temSelectPlano(page) {
-  return page.evaluate(() => !!document.querySelector('[name="tipoCota_input"]'));
-}
-
 async function selecionarPlano(page, valor) {
   return page.evaluate((v) => {
     const sel = document.querySelector('[name="tipoCota_input"]');
@@ -166,63 +162,44 @@ async function lerValorPlano(page) {
   });
 }
 
-async function voltarParaPlanos(page, rel) {
-  await clicarBotao(page, "Voltar");
-  await sleep(8000);
+async function cotarUmPlano(env, placa, cidade, consultor, plano) {
+  let s;
+  try {
+    s = await abrirSessao(env);
 
-  if (await temSelectPlano(page)) return true;
+    await autocomplete(s.page, "consultor_input", consultor);
+    await autocomplete(s.page, "municipioCirculacao_input", cidade);
+    await preencherPorNome(s.page, "placa", placa);
 
-  await clicarBotao(page, "Continuar");
-  await sleep(8000);
+    await sleep(1500);
+    await clicarBotao(s.page, "Continuar");
+    await sleep(8000);
 
-  const ok = await temSelectPlano(page);
-  if (!ok && rel) {
-    rel.selectsAposVoltar = await page.evaluate(() =>
-      Array.from(document.querySelectorAll("select")).map((s) => s.name).filter(Boolean)
-    );
-    rel.textoAposVoltar = await page.evaluate(() =>
-      (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 300)
-    );
-  }
-  return ok;
-}
+    const sel = await selecionarPlano(s.page, plano.valor);
+    if (!sel.ok) return { id: plano.valor, nome: plano.nome, erro: "select ausente" };
 
-async function fluxoCotacao(page, placa, cidade, consultor) {
-  const rel = {};
-
-  rel.consultor = await autocomplete(page, "consultor_input", consultor);
-  rel.municipio = await autocomplete(page, "municipioCirculacao_input", cidade);
-  rel.placa = await preencherPorNome(page, "placa", placa);
-
-  await sleep(1500);
-  rel.continuar1 = await clicarBotao(page, "Continuar");
-  await sleep(8000);
-
-  const planos = [];
-  for (const p of PLANOS) {
-    if (!(await temSelectPlano(page))) {
-      if (!(await voltarParaPlanos(page, rel))) {
-        rel.parouEm = p.nome;
-        break;
-      }
-    }
-
-    const sel = await selecionarPlano(page, p.valor);
-    if (!sel.ok) { rel.parouEm = p.nome; break; }
     await sleep(6000);
+    const v = await lerValorPlano(s.page);
 
-    const v = await lerValorPlano(page);
-    planos.push({
-      id: p.valor,
-      nome: p.nome,
+    return {
+      id: plano.valor,
+      nome: plano.nome,
       valorMensal: v.mensal,
       adesao: v.adesao,
       coberturas: []
-    });
+    };
+  } catch (e) {
+    return { id: plano.valor, nome: plano.nome, erro: e.message };
+  } finally {
+    if (s) await s.browser.close().catch(() => {});
   }
+}
 
-  rel.planos = planos;
-  return rel;
+async function cotarTodos(env, placa, cidade, consultor) {
+  const resultados = await Promise.all(
+    PLANOS.map((p) => cotarUmPlano(env, placa, cidade, consultor, p))
+  );
+  return resultados;
 }
 
 async function diag(env, u) {
@@ -230,14 +207,11 @@ async function diag(env, u) {
   const cidade = u.searchParams.get("cidade") || "SAO PAULO";
   const consultor = u.searchParams.get("consultor") || "PAULO";
   const rel = { placa, cidade, consultor };
-  let s;
   try {
-    s = await abrirSessao(env);
-    Object.assign(rel, await fluxoCotacao(s.page, placa, cidade, consultor));
+    rel.resultados = await cotarTodos(env, placa, cidade, consultor);
+    rel.planos = rel.resultados.filter((p) => p.valorMensal);
   } catch (e) {
     rel.erro = e.message;
-  } finally {
-    if (s) await s.browser.close().catch(() => {});
   }
   return json(rel);
 }
@@ -250,15 +224,11 @@ async function cotacao(req, env) {
   if (placa.length !== 7) return json({ ok: false, mensagem: "Placa invalida." }, 400);
 
   let planos = [];
-  let s;
   try {
-    s = await abrirSessao(env);
-    const r = await fluxoCotacao(s.page, placa, cidade, "PAULO");
-    planos = (r.planos || []).filter((p) => p.valorMensal);
+    const r = await cotarTodos(env, placa, cidade, "PAULO");
+    planos = r.filter((p) => p.valorMensal);
   } catch (e) {
     console.error("cotacao_falhou", e.message);
-  } finally {
-    if (s) await s.browser.close().catch(() => {});
   }
 
   if (!planos.length) {
