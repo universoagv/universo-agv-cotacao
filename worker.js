@@ -104,16 +104,14 @@ async function autocomplete(page, inputName, texto) {
         ".ui-autocomplete-items li",
         ".ui-autocomplete-item",
         ".ui-autocomplete-list li",
-        ".ui-autocomplete-panel li",
-        ".ui-autocomplete-table td"
+        ".ui-autocomplete-panel li"
       ];
       for (const s of seletores) {
         const itens = document.querySelectorAll(s);
         if (itens.length) {
-          const alvo = itens[0];
-          const txt = (alvo.textContent || "").trim().slice(0, 60);
-          alvo.click();
-          return { ok: true, total: itens.length, escolhido: txt, seletor: s };
+          const txt = (itens[0].textContent || "").trim().slice(0, 60);
+          itens[0].click();
+          return { ok: true, total: itens.length, escolhido: txt };
         }
       }
       return { ok: false, total: 0 };
@@ -126,34 +124,67 @@ async function autocomplete(page, inputName, texto) {
   }
 }
 
-async function clicarContinuar(page) {
-  return page.evaluate(() => {
+async function clicarBotao(page, texto) {
+  return page.evaluate((t) => {
+    const re = new RegExp("^\\s*" + t + "\\s*$", "i");
     const b = Array.from(document.querySelectorAll("button, a"))
-      .find((x) => /^\s*continuar\s*$/i.test((x.textContent || "").trim()));
+      .find((x) => re.test((x.textContent || "").trim()));
     if (b) { b.click(); return true; }
     return false;
-  });
+  }, texto);
 }
 
 async function textoPagina(page) {
   return page.evaluate(() => (document.body.innerText || "").replace(/\s+/g, " "));
 }
 
-function extrairPlanos(texto) {
+async function listarSelects(page) {
+  return page.evaluate(() => {
+    const out = [];
+    document.querySelectorAll("select").forEach((s) => {
+      if (!s.name) return;
+      out.push({
+        name: s.name,
+        id: s.id,
+        opcoes: Array.from(s.options).map((o) => ({ v: o.value, t: (o.textContent || "").trim() })).slice(0, 12)
+      });
+    });
+    return out;
+  });
+}
+
+async function selecionarPlano(page, nome) {
+  return page.evaluate((n) => {
+    const selects = Array.from(document.querySelectorAll("select")).filter((s) => s.name);
+    for (const sel of selects) {
+      const opt = Array.from(sel.options).find((o) =>
+        (o.textContent || "").toUpperCase().includes(n.toUpperCase())
+      );
+      if (opt) {
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        return { ok: true, select: sel.name, valor: opt.value, texto: (opt.textContent || "").trim() };
+      }
+    }
+    return { ok: false };
+  }, nome);
+}
+
+function extrairValores(texto) {
   const out = [];
-  const re = /(VE[ÍI]CULO\s+LEVE\s+(B[ÁA]SICO|FLEX|PLENO))[^R]{0,120}?R\$\s*([\d.]+,\d{2})/gi;
+  const re = /(VE[ÍI]CULO\s+LEVE\s+[A-ZÀ-Ú0-9 ]{3,30}?)[^R]{0,150}?R\$\s*([\d.]+,\d{2})/gi;
   let m;
   while ((m = re.exec(texto))) {
-    const nome = m[1].toUpperCase();
+    const nome = m[1].trim().toUpperCase();
     if (out.some((p) => p.nome === nome)) continue;
     out.push({
       id: nome,
       nome,
-      valorMensal: Number(m[3].replace(/\./g, "").replace(",", ".")),
+      valorMensal: Number(m[2].replace(/\./g, "").replace(",", ".")),
       coberturas: []
     });
   }
-  return out.slice(0, 3);
+  return out;
 }
 
 async function fluxoCotacao(page, placa, cidade, consultor) {
@@ -163,39 +194,31 @@ async function fluxoCotacao(page, placa, cidade, consultor) {
   rel.municipio = await autocomplete(page, "municipioCirculacao_input", cidade);
   rel.placa = await preencherPorNome(page, "placa", placa);
 
-  rel.valores = await page.evaluate(() => {
-    const g = (n) => {
-      const el = document.querySelector('[name="' + n + '"]');
-      return el ? el.value : null;
-    };
-    return {
-      consultor: g("consultor_input"),
-      consultorH: g("consultor_hinput"),
-      municipio: g("municipioCirculacao_input"),
-      municipioH: g("municipioCirculacao_hinput"),
-      placa: g("placa")
-    };
-  });
-
   await sleep(1500);
-  rel.continuar1 = await clicarContinuar(page);
-  await sleep(7000);
-  rel.texto1 = (await textoPagina(page)).slice(0, 600);
+  rel.continuar1 = await clicarBotao(page, "Continuar");
+  await sleep(8000);
+  rel.texto1 = (await textoPagina(page)).slice(0, 400);
 
-  let planos = extrairPlanos(await textoPagina(page));
-  if (!planos.length) {
-    rel.continuar2 = await clicarContinuar(page);
-    await sleep(8000);
-    rel.texto2 = (await textoPagina(page)).slice(0, 600);
-    planos = extrairPlanos(await textoPagina(page));
+  rel.selects = await listarSelects(page);
+
+  const nomes = ["BÁSICO", "FLEX", "PLENO"];
+  rel.selecoes = [];
+  for (const n of nomes) {
+    const s = await selecionarPlano(page, n);
+    rel.selecoes.push({ plano: n, resultado: s });
+    await sleep(3000);
+    const t = await textoPagina(page);
+    rel.selecoes[rel.selecoes.length - 1].texto = t.slice(0, 400);
+    rel.selecoes[rel.selecoes.length - 1].valores = extrairValores(t);
   }
 
-  rel.planos = planos;
+  rel.textoFinal = (await textoPagina(page)).slice(0, 600);
+  rel.planos = extrairValores(rel.textoFinal);
   return rel;
 }
 
 async function diag(env, u) {
-  const placa = (u.searchParams.get("placa") || "LQF3D10").toUpperCase();
+  const placa = (u.searchParams.get("placa") || "TZH5I83").toUpperCase();
   const cidade = u.searchParams.get("cidade") || "SAO PAULO";
   const consultor = u.searchParams.get("consultor") || "PAULO";
   const rel = { placa, cidade, consultor };
