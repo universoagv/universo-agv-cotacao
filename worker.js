@@ -164,14 +164,16 @@ async function lerValorPlano(page) {
 
 async function esperarSelectPlano(page, tentativas) {
   for (let i = 0; i < (tentativas || 8); i++) {
-    const ok = await page.evaluate(() => !!document.querySelector('[name="tipoCota_input"]'));
-    if (ok) return true;
+    try {
+      const ok = await page.evaluate(() => !!document.querySelector('[name="tipoCota_input"]'));
+      if (ok) return true;
+    } catch (e) {}
     await sleep(3000);
   }
   return false;
 }
 
-async function cotarUmPlano(env, placa, cidade, consultor, plano) {
+async function tentarCotar(env, placa, cidade, consultor, plano) {
   let s;
   try {
     s = await abrirSessao(env);
@@ -191,7 +193,10 @@ async function cotarUmPlano(env, placa, cidade, consultor, plano) {
     const sel = await selecionarPlano(s.page, plano.valor);
     if (!sel.ok) return { id: plano.valor, nome: plano.nome, erro: "select ausente" };
 
-    await sleep(6000);
+    await sleep(4000);
+    await s.page.waitForNetworkIdle({ timeout: 15000 }).catch(() => {});
+    await sleep(2000);
+
     const v = await lerValorPlano(s.page);
 
     return {
@@ -208,11 +213,20 @@ async function cotarUmPlano(env, placa, cidade, consultor, plano) {
   }
 }
 
+async function cotarUmPlano(env, placa, cidade, consultor, plano) {
+  let ultimo = null;
+  for (let t = 1; t <= 2; t++) {
+    ultimo = await tentarCotar(env, placa, cidade, consultor, plano);
+    if (ultimo.valorMensal) return ultimo;
+    await sleep(2000);
+  }
+  return ultimo;
+}
+
 async function cotarTodos(env, placa, cidade, consultor) {
-  const resultados = await Promise.all(
+  return await Promise.all(
     PLANOS.map((p) => cotarUmPlano(env, placa, cidade, consultor, p))
   );
-  return resultados;
 }
 
 async function diag(env, u) {
