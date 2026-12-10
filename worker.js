@@ -134,60 +134,21 @@ async function clicarBotao(page, texto) {
   }, texto);
 }
 
-async function textoPagina(page) {
-  return page.evaluate(() => (document.body.innerText || "").replace(/\s+/g, " "));
+async function textoPagina(page, limite) {
+  return page.evaluate((l) => (document.body.innerText || "").replace(/\s+/g, " ").slice(0, l), limite || 1500);
 }
 
-async function listarSelects(page) {
-  return page.evaluate(() => {
-    const out = [];
-    document.querySelectorAll("select").forEach((s) => {
-      if (!s.name) return;
-      out.push({
-        name: s.name,
-        id: s.id,
-        opcoes: Array.from(s.options).map((o) => ({ v: o.value, t: (o.textContent || "").trim() })).slice(0, 12)
-      });
-    });
-    return out;
-  });
+async function selecionarPlano(page, valor) {
+  return page.evaluate((v) => {
+    const sel = document.querySelector('[name="tipoCota_input"]');
+    if (!sel) return { ok: false, motivo: "select ausente" };
+    sel.value = v;
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+    return { ok: true, valor: v };
+  }, valor);
 }
 
-async function selecionarPlano(page, nome) {
-  return page.evaluate((n) => {
-    const selects = Array.from(document.querySelectorAll("select")).filter((s) => s.name);
-    for (const sel of selects) {
-      const opt = Array.from(sel.options).find((o) =>
-        (o.textContent || "").toUpperCase().includes(n.toUpperCase())
-      );
-      if (opt) {
-        sel.value = opt.value;
-        sel.dispatchEvent(new Event("change", { bubbles: true }));
-        return { ok: true, select: sel.name, valor: opt.value, texto: (opt.textContent || "").trim() };
-      }
-    }
-    return { ok: false };
-  }, nome);
-}
-
-function extrairValores(texto) {
-  const out = [];
-  const re = /(VE[ÍI]CULO\s+LEVE\s+[A-ZÀ-Ú0-9 ]{3,30}?)[^R]{0,150}?R\$\s*([\d.]+,\d{2})/gi;
-  let m;
-  while ((m = re.exec(texto))) {
-    const nome = m[1].trim().toUpperCase();
-    if (out.some((p) => p.nome === nome)) continue;
-    out.push({
-      id: nome,
-      nome,
-      valorMensal: Number(m[2].replace(/\./g, "").replace(",", ".")),
-      coberturas: []
-    });
-  }
-  return out;
-}
-
-async function fluxoCotacao(page, placa, cidade, consultor) {
+async function fluxoCotacao(page, placa, cidade, consultor, planoValor) {
   const rel = {};
 
   rel.consultor = await autocomplete(page, "consultor_input", consultor);
@@ -197,23 +158,15 @@ async function fluxoCotacao(page, placa, cidade, consultor) {
   await sleep(1500);
   rel.continuar1 = await clicarBotao(page, "Continuar");
   await sleep(8000);
-  rel.texto1 = (await textoPagina(page)).slice(0, 400);
 
-  rel.selects = await listarSelects(page);
+  rel.planoSelecionado = await selecionarPlano(page, planoValor);
+  await sleep(5000);
+  rel.textoConfig = await textoPagina(page, 1500);
 
-  const nomes = ["BÁSICO", "FLEX", "PLENO"];
-  rel.selecoes = [];
-  for (const n of nomes) {
-    const s = await selecionarPlano(page, n);
-    rel.selecoes.push({ plano: n, resultado: s });
-    await sleep(3000);
-    const t = await textoPagina(page);
-    rel.selecoes[rel.selecoes.length - 1].texto = t.slice(0, 400);
-    rel.selecoes[rel.selecoes.length - 1].valores = extrairValores(t);
-  }
+  rel.continuar2 = await clicarBotao(page, "Continuar");
+  await sleep(8000);
+  rel.textoDepois = await textoPagina(page, 1500);
 
-  rel.textoFinal = (await textoPagina(page)).slice(0, 600);
-  rel.planos = extrairValores(rel.textoFinal);
   return rel;
 }
 
@@ -221,11 +174,12 @@ async function diag(env, u) {
   const placa = (u.searchParams.get("placa") || "TZH5I83").toUpperCase();
   const cidade = u.searchParams.get("cidade") || "SAO PAULO";
   const consultor = u.searchParams.get("consultor") || "PAULO";
-  const rel = { placa, cidade, consultor };
+  const plano = u.searchParams.get("plano") || "374";
+  const rel = { placa, cidade, consultor, plano };
   let s;
   try {
     s = await abrirSessao(env);
-    Object.assign(rel, await fluxoCotacao(s.page, placa, cidade, consultor));
+    Object.assign(rel, await fluxoCotacao(s.page, placa, cidade, consultor, plano));
   } catch (e) {
     rel.erro = e.message;
   } finally {
@@ -245,7 +199,7 @@ async function cotacao(req, env) {
   let s;
   try {
     s = await abrirSessao(env);
-    const r = await fluxoCotacao(s.page, placa, cidade, "PAULO");
+    const r = await fluxoCotacao(s.page, placa, cidade, "PAULO", "374");
     planos = r.planos || [];
   } catch (e) {
     console.error("cotacao_falhou", e.message);
