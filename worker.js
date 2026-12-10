@@ -311,5 +311,3 @@ async function cotacao(req, env, ctx) {
 
   return json({ ok: true, status: "pendente", jobId });
 }
-e, status: "pendente", jobId });
-}
