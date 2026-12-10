@@ -1,0 +1,7 @@
+{
+  "name": "universo-agv-cotacao",
+  "private": true,
+  "dependencies": {
+    "@cloudflare/puppeteer": "^1.0.4"
+  }
+}
