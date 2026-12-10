@@ -4,6 +4,12 @@ const BASE = "https://agv.evex7.com.br";
 const LOGIN = "/associacoes/login.faces";
 const SIM = "/associacoes/paginas/cotacaoApi/simulacao.faces";
 
+const PLANOS = [
+  { valor: "374", nome: "VEÍCULO LEVE BÁSICO" },
+  { valor: "376", nome: "VEÍCULO LEVE FLEX" },
+  { valor: "378", nome: "VEÍCULO LEVE PLENO" }
+];
+
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
@@ -109,9 +115,8 @@ async function autocomplete(page, inputName, texto) {
       for (const s of seletores) {
         const itens = document.querySelectorAll(s);
         if (itens.length) {
-          const txt = (itens[0].textContent || "").trim().slice(0, 60);
           itens[0].click();
-          return { ok: true, total: itens.length, escolhido: txt };
+          return { ok: true, total: itens.length };
         }
       }
       return { ok: false, total: 0 };
@@ -137,14 +142,27 @@ async function clicarBotao(page, texto) {
 async function selecionarPlano(page, valor) {
   return page.evaluate((v) => {
     const sel = document.querySelector('[name="tipoCota_input"]');
-    if (!sel) return { ok: false, motivo: "select ausente" };
+    if (!sel) return { ok: false };
     sel.value = v;
     sel.dispatchEvent(new Event("change", { bubbles: true }));
-    return { ok: true, valor: v };
+    return { ok: true };
   }, valor);
 }
 
-async function fluxoCotacao(page, placa, cidade, consultor, planoValor) {
+async function lerValorPlano(page) {
+  return page.evaluate(() => {
+    const t = (document.body.innerText || "").replace(/\s+/g, " ");
+    const mensal = t.match(/Valor mensal estimado\s*R\$\s*([\d.]+,\d{2})/i);
+    const adesao = t.match(/Participa[çc][ãa]o em evento\s*R\$\s*([\d.]+,\d{2})/i);
+    const num = (s) => (s ? Number(s.replace(/\./g, "").replace(",", ".")) : null);
+    return {
+      mensal: mensal ? num(mensal[1]) : null,
+      adesao: adesao ? num(adesao[1]) : null
+    };
+  });
+}
+
+async function fluxoCotacao(page, placa, cidade, consultor) {
   const rel = {};
 
   rel.consultor = await autocomplete(page, "consultor_input", consultor);
@@ -155,37 +173,26 @@ async function fluxoCotacao(page, placa, cidade, consultor, planoValor) {
   rel.continuar1 = await clicarBotao(page, "Continuar");
   await sleep(8000);
 
-  rel.planoSelecionado = await selecionarPlano(page, planoValor);
-  await sleep(6000);
+  const planos = [];
+  for (const p of PLANOS) {
+    const sel = await selecionarPlano(page, p.valor);
+    if (!sel.ok) break;
+    await sleep(6000);
 
-  rel.textoCompleto = await page.evaluate(() => (document.body.innerText || "").replace(/\s+/g, " "));
-  rel.tamanhoTexto = rel.textoCompleto.length;
-
-  rel.valoresEncontrados = await page.evaluate(() => {
-    const t = (document.body.innerText || "").replace(/\s+/g, " ");
-    const out = [];
-    const re = /R\$\s*[\d.]+,\d{2}/g;
-    let m;
-    while ((m = re.exec(t)) && out.length < 60) {
-      out.push({
-        valor: m[0],
-        antes: t.slice(Math.max(0, m.index - 70), m.index).trim()
-      });
-    }
-    return out;
-  });
-
-  rel.camposValor = await page.evaluate(() => {
-    const out = [];
-    document.querySelectorAll("input, span, div, label, h1, h2, h3, h4, td").forEach((el) => {
-      const t = (el.textContent || "").trim();
-      if (t.length < 60 && /R\$\s*[\d.]+,\d{2}/.test(t)) {
-        out.push({ tag: el.tagName, id: el.id || "", cls: (el.className || "").slice(0, 40), texto: t });
-      }
+    const v = await lerValorPlano(page);
+    planos.push({
+      id: p.valor,
+      nome: p.nome,
+      valorMensal: v.mensal,
+      adesao: v.adesao,
+      coberturas: []
     });
-    return out.slice(0, 20);
-  });
 
+    await clicarBotao(page, "Voltar");
+    await sleep(5000);
+  }
+
+  rel.planos = planos;
   return rel;
 }
 
@@ -193,12 +200,11 @@ async function diag(env, u) {
   const placa = (u.searchParams.get("placa") || "TZH5I83").toUpperCase();
   const cidade = u.searchParams.get("cidade") || "SAO PAULO";
   const consultor = u.searchParams.get("consultor") || "PAULO";
-  const plano = u.searchParams.get("plano") || "374";
-  const rel = { placa, cidade, consultor, plano };
+  const rel = { placa, cidade, consultor };
   let s;
   try {
     s = await abrirSessao(env);
-    Object.assign(rel, await fluxoCotacao(s.page, placa, cidade, consultor, plano));
+    Object.assign(rel, await fluxoCotacao(s.page, placa, cidade, consultor));
   } catch (e) {
     rel.erro = e.message;
   } finally {
@@ -218,8 +224,8 @@ async function cotacao(req, env) {
   let s;
   try {
     s = await abrirSessao(env);
-    const r = await fluxoCotacao(s.page, placa, cidade, "PAULO", "374");
-    planos = r.planos || [];
+    const r = await fluxoCotacao(s.page, placa, cidade, "PAULO");
+    planos = (r.planos || []).filter((p) => p.valorMensal);
   } catch (e) {
     console.error("cotacao_falhou", e.message);
   } finally {
