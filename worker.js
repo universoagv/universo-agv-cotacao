@@ -167,17 +167,23 @@ async function lerValorPlano(page) {
 }
 
 async function voltarParaPlanos(page, rel) {
-  for (let i = 0; i < 3; i++) {
-    if (await temSelectPlano(page)) return true;
-    await clicarBotao(page, "Voltar");
-    await sleep(6000);
-  }
-  if (rel) {
-    rel.textoParou = await page.evaluate(() =>
-      (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 400)
-    );
-  }
-  return await temSelectPlano(page);
+  await clicarBotao(page, "Voltar");
+  await sleep(10000);
+
+  let ok = await temSelectPlano(page);
+  if (ok) return true;
+
+  rel.selectsAposVoltar = await page.evaluate(() =>
+    Array.from(document.querySelectorAll("select")).map((s) => s.name).filter(Boolean)
+  );
+  rel.textoAposVoltar = await page.evaluate(() =>
+    (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 300)
+  );
+
+  await clicarBotao(page, "Voltar");
+  await sleep(10000);
+  ok = await temSelectPlano(page);
+  return ok;
 }
 
 async function fluxoCotacao(page, placa, cidade, consultor) {
