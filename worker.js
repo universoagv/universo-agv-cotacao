@@ -139,6 +139,10 @@ async function clicarBotao(page, texto) {
   }, texto);
 }
 
+async function temSelectPlano(page) {
+  return page.evaluate(() => !!document.querySelector('[name="tipoCota_input"]'));
+}
+
 async function selecionarPlano(page, valor) {
   return page.evaluate((v) => {
     const sel = document.querySelector('[name="tipoCota_input"]');
@@ -162,6 +166,20 @@ async function lerValorPlano(page) {
   });
 }
 
+async function voltarParaPlanos(page, rel) {
+  for (let i = 0; i < 3; i++) {
+    if (await temSelectPlano(page)) return true;
+    await clicarBotao(page, "Voltar");
+    await sleep(6000);
+  }
+  if (rel) {
+    rel.textoParou = await page.evaluate(() =>
+      (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 400)
+    );
+  }
+  return await temSelectPlano(page);
+}
+
 async function fluxoCotacao(page, placa, cidade, consultor) {
   const rel = {};
 
@@ -175,8 +193,13 @@ async function fluxoCotacao(page, placa, cidade, consultor) {
 
   const planos = [];
   for (const p of PLANOS) {
+    if (!(await voltarParaPlanos(page, rel))) {
+      rel.parouEm = p.nome;
+      break;
+    }
+
     const sel = await selecionarPlano(page, p.valor);
-    if (!sel.ok) break;
+    if (!sel.ok) { rel.parouEm = p.nome; break; }
     await sleep(6000);
 
     const v = await lerValorPlano(page);
@@ -187,9 +210,6 @@ async function fluxoCotacao(page, placa, cidade, consultor) {
       adesao: v.adesao,
       coberturas: []
     });
-
-    await clicarBotao(page, "Voltar");
-    await sleep(5000);
   }
 
   rel.planos = planos;
