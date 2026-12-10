@@ -33,15 +33,16 @@ function cred(env) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const u = new URL(req.url);
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
+
     if (u.pathname === "/api/health") {
       const c = cred(env);
       return json({ ok: true, temLogin: !!c.login, temSenha: !!c.senha, temNavegador: !!env.BROWSER });
     }
     if (u.pathname === "/api/diag") return diag(env, u);
-    if (u.pathname === "/api/cotacao") return cotacao(req, env);
+    if (u.pathname === "/api/cotacao") return cotacao(req, env, ctx);
     if (u.pathname === "/api/contratar") return json({ ok: false, mensagem: "Contratacao pelo WhatsApp." });
     return json({ ok: false, error: "not_found" }, 404);
   }
@@ -145,6 +146,7 @@ async function selecionarPlano(page, valor) {
     if (!sel) return { ok: false };
     sel.value = v;
     sel.dispatchEvent(new Event("change", { bubbles: true }));
+    sel.dispatchEvent(new Event("blur", { bubbles: true }));
     return { ok: true };
   }, valor);
 }
@@ -193,9 +195,9 @@ async function tentarCotar(env, placa, cidade, consultor, plano) {
     const sel = await selecionarPlano(s.page, plano.valor);
     if (!sel.ok) return { id: plano.valor, nome: plano.nome, erro: "select ausente" };
 
-    await sleep(4000);
-    await s.page.waitForNetworkIdle({ timeout: 15000 }).catch(() => {});
     await sleep(2000);
+    await clicarBotao(s.page, "Continuar");
+    await sleep(8000);
 
     const v = await lerValorPlano(s.page);
 
@@ -243,28 +245,53 @@ async function diag(env, u) {
   return json(rel);
 }
 
-async function cotacao(req, env) {
+async function cotacao(req, env, ctx) {
+  const u = new URL(req.url);
+
+  if (req.method === "GET") {
+    const id = u.searchParams.get("id");
+    if (!id) return json({ ok: false, mensagem: "id ausente" }, 400);
+    const hit = await caches.default.match("https://job/" + id);
+    if (!hit) return json({ ok: true, status: "pendente" });
+    const data = await hit.json();
+    return json(data);
+  }
+
   let body = {};
   try { body = await req.json(); } catch {}
   const placa = String(body.placa || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 7);
   const cidade = String(body.cidade || "").trim();
   if (placa.length !== 7) return json({ ok: false, mensagem: "Placa invalida." }, 400);
+  if (cidade.length < 2) return json({ ok: false, mensagem: "Cidade invalida." }, 400);
 
-  let planos = [];
-  try {
-    const r = await cotarTodos(env, placa, cidade, "PAULO");
-    planos = r.filter((p) => p.valorMensal);
-  } catch (e) {
-    console.error("cotacao_falhou", e.message);
-  }
+  const jobId = crypto.randomUUID();
 
-  if (!planos.length) {
-    return json({
-      ok: true,
-      leadId: crypto.randomUUID(),
-      planos: [],
-      mensagem: "Sistema de cotacao fora do ar, um especialista vai te chamar no WhatsApp em 5 minutos."
-    });
-  }
-  return json({ ok: true, leadId: crypto.randomUUID(), planos });
+  ctx.waitUntil((async () => {
+    let planos = [];
+    try {
+      const r = await cotarTodos(env, placa, cidade, "PAULO");
+      planos = r.filter((p) => p.valorMensal);
+    } catch (e) {
+      console.error("cotacao_falhou", e.message);
+    }
+
+    const resultado = planos.length
+      ? { ok: true, status: "pronto", leadId: jobId, planos }
+      : {
+          ok: true,
+          status: "pronto",
+          leadId: jobId,
+          planos: [],
+          mensagem: "Sistema de cotacao fora do ar, um especialista vai te chamar no WhatsApp em 5 minutos."
+        };
+
+    await caches.default.put(
+      "https://job/" + jobId,
+      new Response(JSON.stringify(resultado), {
+        headers: { "Content-Type": "application/json", "Cache-Control": "max-age=900" }
+      })
+    );
+  })());
+
+  return json({ ok: true, status: "pendente", jobId });
 }
