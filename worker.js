@@ -195,12 +195,19 @@ async function lerValorPlano(page) {
 }
 
 async function lerOpcoesPlano(page) {
-  return page.evaluate(() => {
+  const todas = await page.evaluate(() => {
     const sel = document.querySelector('[name="tipoCota_input"]');
     if (!sel) return [];
     return Array.from(sel.options)
       .filter((o) => o.value)
       .map((o) => ({ v: o.value, t: (o.textContent || "").trim() }));
+  });
+
+  return todas.filter((o) => {
+    const t = (o.t || "").toUpperCase();
+    if (t.includes("PARTICIPA")) return false;
+    if (t.includes("ROUBO E FURTO")) return false;
+    return true;
   });
 }
 
