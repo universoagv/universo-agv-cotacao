@@ -104,7 +104,7 @@ async function preencherPorNome(page, nome, valor) {
   }, nome, valor);
 }
 
-async function autocomplete(page, inputName, texto) {
+async function autocomplete(page, inputName, texto, uf) {
   const sel = '[name="' + inputName + '"]';
   const normalizar = (s) =>
     String(s || "")
@@ -114,6 +114,7 @@ async function autocomplete(page, inputName, texto) {
       .replace(/[^a-z]/g, "");
 
   const alvo = normalizar(texto);
+  const ufNorm = String(uf || "").toLowerCase();
 
   const tentativas = [texto];
   if (texto.length > 4) tentativas.push(texto.slice(0, 4));
@@ -127,7 +128,7 @@ async function autocomplete(page, inputName, texto) {
         await page.type(sel, tentativa, { delay: 100 });
         await sleep(2500);
 
-        const r = await page.evaluate((alvoNorm) => {
+        const r = await page.evaluate((alvoNorm, ufNorm) => {
           const norm = (s) =>
             String(s || "")
               .toLowerCase()
@@ -147,7 +148,8 @@ async function autocomplete(page, inputName, texto) {
             if (!itens.length) continue;
 
             const lista = itens.slice(0, 8).map((i) => (i.textContent || "").trim().slice(0, 50));
-            let escolhido = itens.find((i) => norm(i.textContent).startsWith(alvoNorm));
+            let escolhido = itens.find((i) => norm(i.textContent).startsWith(alvoNorm) && ufNorm && norm(i.textContent).endsWith(ufNorm));
+            if (!escolhido) escolhido = itens.find((i) => norm(i.textContent).startsWith(alvoNorm));
             if (!escolhido) escolhido = itens[0];
 
             const textoEscolhido = (escolhido.textContent || "").trim().slice(0, 50);
@@ -157,7 +159,7 @@ async function autocomplete(page, inputName, texto) {
           }
 
           return { ok: false, total: 0 };
-        }, alvo);
+        }, alvo, ufNorm);
 
         if (r.ok) {
           await sleep(800);
@@ -250,13 +252,13 @@ async function selecionarPorValor(page, valor) {
   }
 }
 
-async function fluxoPlano(page, placa, cidade, consultor, indice) {
+async function fluxoPlano(page, placa, cidade, uf, consultor, indice) {
   await irParaSimulacao(page);
 
   const dbg = { cidadeDigitada: titulo(cidade), indice: indice, consultorTentado: consultor };
 
   dbg.consultor = await autocomplete(page, "consultor_input", consultor);
-  dbg.municipio = await autocomplete(page, "municipioCirculacao_input", titulo(cidade));
+  dbg.municipio = await autocomplete(page, "municipioCirculacao_input", titulo(cidade), uf);
   dbg.placa = await preencherPorNome(page, "placa", placa);
 
   await sleep(800);
@@ -297,7 +299,7 @@ async function fluxoPlano(page, placa, cidade, consultor, indice) {
   };
 }
 
-async function cotarTodos(env, placa, cidade) {
+async function cotarTodos(env, placa, cidade, uf) {
   if (!env.BROWSER) throw new Error("binding BROWSER ausente");
 
   const browser = await puppeteer.launch(env.BROWSER);
@@ -317,7 +319,7 @@ async function cotarTodos(env, placa, cidade) {
       try {
         for (const consultor of CONSULTORES) {
           try {
-            r = await fluxoPlano(page, placa, cidade, consultor, i);
+            r = await fluxoPlano(page, placa, cidade, uf, consultor, i);
             if (r === null) break;
             if (r.valorMensal) break;
             const semCidade = r.dbg && r.dbg.municipio && r.dbg.municipio.total === 0;
@@ -343,9 +345,10 @@ async function cotarTodos(env, placa, cidade) {
 async function diag(env, u) {
   const placa = (u.searchParams.get("placa") || "TZH5I83").toUpperCase();
   const cidade = u.searchParams.get("cidade") || "SAO PAULO";
-  const rel = { placa, cidade };
+  const uf = (u.searchParams.get("uf") || "").toUpperCase();
+  const rel = { placa, cidade, uf };
   try {
-    rel.resultados = await cotarTodos(env, placa, cidade);
+    rel.resultados = await cotarTodos(env, placa, cidade, uf);
     rel.planos = rel.resultados.filter((p) => p.valorMensal);
   } catch (e) {
     rel.erro = e.message;
@@ -358,26 +361,31 @@ async function cotacao(req, env) {
   try { body = await req.json(); } catch {}
   const placa = String(body.placa || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 7);
   const cidade = String(body.cidade || "").trim();
+  const uf = String(body.uf || "").trim().toUpperCase().slice(0, 2);
   if (placa.length !== 7) return json({ ok: false, mensagem: "Placa invalida." }, 400);
   if (cidade.length < 2) return json({ ok: false, mensagem: "Cidade invalida." }, 400);
 
   let planos = [];
+  let resultados = [];
   let erro = null;
   try {
-    const r = await cotarTodos(env, placa, cidade);
-    planos = r.filter((p) => p.valorMensal);
+    resultados = await cotarTodos(env, placa, cidade, uf);
+    planos = resultados.filter((p) => p.valorMensal);
   } catch (e) {
     erro = e.message;
     console.error("cotacao_falhou", e.message);
   }
 
   if (!planos.length) {
+    const mensagem = resultados.length > 0 && resultados.every((r) => r.erro === "sem planos disponiveis")
+      ? "Não localizamos planos para este veículo. Ele pode estar fora dos critérios de aceitação (idade, modelo ou categoria). Fale com um especialista para avaliar o caso."
+      : "Sistema de cotacao fora do ar, um especialista vai te chamar no WhatsApp em 5 minutos.";
     return json({
       ok: true,
       leadId: crypto.randomUUID(),
       planos: [],
       erro: erro,
-      mensagem: "Sistema de cotacao fora do ar, um especialista vai te chamar no WhatsApp em 5 minutos."
+      mensagem: mensagem
     });
   }
 
