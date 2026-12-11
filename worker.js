@@ -5,6 +5,7 @@ const LOGIN = "/associacoes/login.faces";
 const SIM = "/associacoes/paginas/cotacaoApi/simulacao.faces";
 
 const PLANOS = ["BÁSICO", "FLEX", "PLENO"];
+const CONSULTORES = ["DELISANGELA", "PAULO"];
 
 const ADESAO_PADRAO = 4022.85;
 
@@ -247,19 +248,27 @@ async function tentarCotar(env, placa, cidade, consultor, nomePlano) {
   }
 }
 
-async function cotarUmPlano(env, placa, cidade, consultor, nomePlano) {
+async function cotarUmPlano(env, placa, cidade, nomePlano) {
   let ultimo = null;
-  for (let t = 1; t <= 2; t++) {
+
+  for (const consultor of CONSULTORES) {
     ultimo = await tentarCotar(env, placa, cidade, consultor, nomePlano);
     if (ultimo.valorMensal) return ultimo;
-    await sleep(2000);
+
+    const semCidade = ultimo.dbg && ultimo.dbg.municipio && ultimo.dbg.municipio.total === 0;
+
+    if (!semCidade) {
+      ultimo = await tentarCotar(env, placa, cidade, consultor, nomePlano);
+      if (ultimo.valorMensal) return ultimo;
+    }
   }
+
   return ultimo;
 }
 
-async function cotarTodos(env, placa, cidade, consultor) {
+async function cotarTodos(env, placa, cidade) {
   return await Promise.all(
-    PLANOS.map((p) => cotarUmPlano(env, placa, cidade, consultor, p))
+    PLANOS.map((p) => cotarUmPlano(env, placa, cidade, p))
   );
 }
 
@@ -269,7 +278,7 @@ async function diag(env, u) {
   const consultor = u.searchParams.get("consultor") || "PAULO";
   const rel = { placa, cidade, consultor };
   try {
-    rel.resultados = await cotarTodos(env, placa, cidade, consultor);
+    rel.resultados = await cotarTodos(env, placa, cidade);
     rel.planos = rel.resultados.filter((p) => p.valorMensal);
   } catch (e) {
     rel.erro = e.message;
@@ -302,7 +311,7 @@ async function cotacao(req, env, ctx) {
   let planos = [];
   let erro = null;
   try {
-    const r = await cotarTodos(env, placa, cidade, "PAULO");
+    const r = await cotarTodos(env, placa, cidade);
     planos = r.filter((p) => p.valorMensal);
   } catch (e) {
     erro = e.message;
