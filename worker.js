@@ -24,6 +24,8 @@ function cred(env) {
   };
 }
 
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
 export default {
   async fetch(req, env) {
     const u = new URL(req.url);
@@ -32,7 +34,7 @@ export default {
       const c = cred(env);
       return json({ ok: true, temLogin: !!c.login, temSenha: !!c.senha, temNavegador: !!env.BROWSER });
     }
-    if (u.pathname === "/api/diag") return diag(env);
+    if (u.pathname === "/api/diag") return diag(env, u);
     if (u.pathname === "/api/cotacao") return cotacao(req, env);
     if (u.pathname === "/api/contratar") return json({ ok: false, mensagem: "Contratacao pelo WhatsApp." });
     return json({ ok: false, error: "not_found" }, 404);
@@ -70,31 +72,90 @@ async function abrirSessao(env) {
       .find((x) => /nova\s*simula/i.test(x.textContent || ""));
     if (b) b.click();
   });
-  await new Promise((r) => setTimeout(r, 4000));
+  await sleep(4000);
 
   return { browser, page };
 }
 
-async function diag(env) {
-  const rel = { passos: [] };
+async function preencherPorNome(page, nome, valor) {
+  return page.evaluate((n, v) => {
+    const el = document.querySelector('[name="' + n + '"]');
+    if (!el) return false;
+    el.focus();
+    el.value = v;
+    el.dispatchEvent(new Event("input", { bubbles: true }));
+    el.dispatchEvent(new Event("change", { bubbles: true }));
+    el.blur();
+    return true;
+  }, nome, valor);
+}
+
+async function clicarContinuar(page) {
+  return page.evaluate(() => {
+    const b = Array.from(document.querySelectorAll("button, a"))
+      .find((x) => /^\s*continuar\s*$/i.test((x.textContent || "").trim()));
+    if (b) { b.click(); return true; }
+    return false;
+  });
+}
+
+async function textoPagina(page) {
+  return page.evaluate(() => (document.body.innerText || "").replace(/\s+/g, " "));
+}
+
+function extrairPlanos(texto) {
+  const out = [];
+  const re = /(VE[ÍI]CULO\s+LEVE\s+(B[ÁA]SICO|FLEX|PLENO))[^R]{0,120}?R\$\s*([\d.]+,\d{2})/gi;
+  let m;
+  while ((m = re.exec(texto))) {
+    const nome = m[1].toUpperCase();
+    if (out.some((p) => p.nome === nome)) continue;
+    out.push({
+      id: nome,
+      nome,
+      valorMensal: Number(m[3].replace(/\./g, "").replace(",", ".")),
+      coberturas: []
+    });
+  }
+  return out.slice(0, 3);
+}
+
+async function fluxoCotacao(page, placa, cidade) {
+  const rel = { etapas: [] };
+
+  rel.consultorAntes = await page.evaluate(() => {
+    const el = document.querySelector('[name="consultor_input"]');
+    return el ? el.value : null;
+  });
+
+  rel.municipio = await preencherPorNome(page, "municipioCirculacao_input", cidade);
+  rel.placa = await preencherPorNome(page, "placa", placa);
+
+  await sleep(1500);
+  rel.continuar1 = await clicarContinuar(page);
+  await sleep(6000);
+  rel.texto1 = (await textoPagina(page)).slice(0, 500);
+
+  let planos = extrairPlanos(await textoPagina(page));
+  if (!planos.length) {
+    rel.continuar2 = await clicarContinuar(page);
+    await sleep(7000);
+    rel.texto2 = (await textoPagina(page)).slice(0, 500);
+    planos = extrairPlanos(await textoPagina(page));
+  }
+
+  rel.planos = planos;
+  return rel;
+}
+
+async function diag(env, u) {
+  const placa = (u.searchParams.get("placa") || "LQF3D10").toUpperCase();
+  const cidade = u.searchParams.get("cidade") || "SAO PAULO";
+  const rel = { placa, cidade };
   let s;
   try {
     s = await abrirSessao(env);
-    rel.passos.push("login ok", "simulacao aberta");
-    rel.campos = await s.page.evaluate(() => {
-      const out = [];
-      document.querySelectorAll("input, select, textarea").forEach((el) => {
-        if (!el.name || el.type === "hidden") return;
-        const lab = el.id ? document.querySelector('label[for="' + el.id + '"]') : null;
-        out.push({
-          name: el.name,
-          type: el.type || el.tagName.toLowerCase(),
-          label: lab ? lab.textContent.trim().slice(0, 40) : ""
-        });
-      });
-      return out.slice(0, 40);
-    });
-    rel.texto = await s.page.evaluate(() => (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 800));
+    Object.assign(rel, await fluxoCotacao(s.page, placa, cidade));
   } catch (e) {
     rel.erro = e.message;
   } finally {
@@ -114,16 +175,8 @@ async function cotacao(req, env) {
   let s;
   try {
     s = await abrirSessao(env);
-    await preencher(s.page, "placa", placa);
-    await preencher(s.page, "munic", cidade);
-    await s.page.evaluate(() => {
-      const b = Array.from(document.querySelectorAll("button, a"))
-        .find((x) => /continuar/i.test(x.textContent || ""));
-      if (b) b.click();
-    });
-    await new Promise((r) => setTimeout(r, 6000));
-    const texto = await s.page.evaluate(() => (document.body.innerText || "").replace(/\s+/g, " "));
-    planos = extrairPlanos(texto);
+    const r = await fluxoCotacao(s.page, placa, cidade);
+    planos = r.planos || [];
   } catch (e) {
     console.error("cotacao_falhou", e.message);
   } finally {
@@ -141,39 +194,28 @@ async function cotacao(req, env) {
   return json({ ok: true, leadId: crypto.randomUUID(), planos });
 }
 
-async function preencher(page, trecho, valor) {
-  return page.evaluate((txt, val) => {
-    const lab = Array.from(document.querySelectorAll("label"))
-      .find((l) => (l.textContent || "").toLowerCase().includes(txt.toLowerCase()));
-    if (!lab) return false;
-    let campo = lab.getAttribute("for") ? document.getElementById(lab.getAttribute("for")) : null;
-    if (!campo) {
-      const cont = lab.closest("div, td, span");
-      if (cont) campo = cont.querySelector("input:not([type=hidden]), textarea");
-    }
-    if (!campo) return false;
-    campo.focus();
-    campo.value = val;
-    campo.dispatchEvent(new Event("input", { bubbles: true }));
-    campo.dispatchEvent(new Event("change", { bubbles: true }));
-    campo.blur();
-    return true;
-  }, trecho, valor);
-}
+const PLANOS = ["BÁSICO", "FLEX", "PLENO"];
 
-function extrairPlanos(texto) {
-  const out = [];
-  const re = /(VE[ÍI]CULO\s+LEVE\s+(B[ÁA]SICO|FLEX|PLENO))[^R]{0,120}?R\$\s*([\d.]+,\d{2})/gi;
-  let m;
-  while ((m = re.exec(texto))) {
-    const nome = m[1].toUpperCase();
-    if (out.some((p) => p.nome === nome)) continue;
-    out.push({
-      id: nome,
-      nome,
-      valorMensal: Number(m[3].replace(/\./g, "").replace(",", ".")),
-      coberturas: []
-    });
-  }
-  return out.slice(0, 3);
+async function selecionarPlanoPorTexto(page, trecho) {
+  return page.evaluate((t) => {
+    const sel = document.querySelector('[name="tipoCota_input"]');
+    if (!sel) return { ok: false, motivo: "select ausente" };
+
+    const opcoes = Array.from(sel.options).map((o) => ({
+      v: o.value,
+      t: (o.textContent || "").trim()
+    }));
+
+    const opt = Array.from(sel.options).find((o) =>
+      (o.textContent || "").toUpperCase().includes(t.toUpperCase())
+    );
+
+    if (!opt) return { ok: false, motivo: "opcao nao encontrada", opcoes };
+
+    sel.value = opt.value;
+    sel.dispatchEvent(new Event("change", { bubbles: true }));
+    sel.dispatchEvent(new Event("blur", { bubbles: true }));
+
+    return { ok: true, valor: opt.value, texto: (opt.textContent || "").trim(), opcoes };
+  }, trecho);
 }
