@@ -7,8 +7,6 @@ const SIM = "/associacoes/paginas/cotacaoApi/simulacao.faces";
 const PLANOS = ["BÁSICO", "FLEX", "PLENO"];
 const CONSULTORES = ["DELISANGELA", "PAULO"];
 
-const ADESAO_PADRAO = 4022.85;
-
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
@@ -32,7 +30,7 @@ function cred(env) {
 function titulo(s) {
   return String(s || "")
     .toLowerCase()
-    .replace(/(^|\\s)\\S/g, (l) => l.toUpperCase())
+    .replace(/(^|\s)\S/g, (l) => l.toUpperCase())
     .trim();
 }
 
@@ -54,20 +52,15 @@ export default {
       });
     }
     if (u.pathname === "/api/diag") return diag(env, u);
-    if (u.pathname === "/api/cotacao") return cotacao(req, env, ctx);
+    if (u.pathname === "/api/cotacao") return cotacao(req, env);
     if (u.pathname === "/api/contratar") return json({ ok: false, mensagem: "Contratacao pelo WhatsApp." });
     return json({ ok: false, error: "not_found" }, 404);
   }
 };
 
-async function abrirSessao(env) {
+async function fazerLogin(page, env) {
   const c = cred(env);
   if (!c.login || !c.senha) throw new Error("credenciais ausentes");
-  if (!env.BROWSER) throw new Error("binding BROWSER ausente");
-
-  const browser = await puppeteer.launch(env.BROWSER);
-  const page = await browser.newPage();
-  await page.setViewport({ width: 1366, height: 900 });
 
   await page.goto(BASE + LOGIN, { waitUntil: "networkidle2", timeout: 45000 });
   await page.type("#identificador", c.login, { delay: 20 });
@@ -84,19 +77,19 @@ async function abrirSessao(env) {
   ]);
 
   if (page.url().includes("login")) throw new Error("login recusado");
+}
 
+async function irParaSimulacao(page) {
   await page.goto(BASE + SIM, { waitUntil: "networkidle2", timeout: 45000 });
   await page.evaluate(() => {
     const b = Array.from(document.querySelectorAll("button, a"))
       .find((x) => /nova\s*simula/i.test(x.textContent || ""));
     if (b) b.click();
   });
-  await sleep(5000);
+  await sleep(4000);
 
-  const temCampo = await page.evaluate(() => !!document.querySelector('[name="consultor_input"]'));
-  if (!temCampo) throw new Error("tela de simulacao nao abriu");
-
-  return { browser, page };
+  const ok = await page.evaluate(() => !!document.querySelector('[name="consultor_input"]'));
+  if (!ok) throw new Error("tela de simulacao nao abriu");
 }
 
 async function preencherPorNome(page, nome, valor) {
@@ -184,12 +177,22 @@ async function selecionarPlanoPorTexto(page, trecho) {
   return info;
 }
 
+async function lerCoberturas(page) {
+  return page.evaluate(() => {
+    const itens = Array.from(document.querySelectorAll(".ui-datalist-item"));
+    return itens
+      .map((e) => (e.textContent || "").replace(/\s+/g, " ").trim())
+      .filter((t) => t.length > 2)
+      .slice(0, 30);
+  });
+}
+
 async function lerValorPlano(page) {
   return page.evaluate(() => {
     const t = (document.body.innerText || "").replace(/\s+/g, " ");
     const mensal = t.match(/Valor mensal estimado\s*R\$\s*([\d.]+,\d{2})/i);
     const adesao = t.match(/Participa[çc][ãa]o em evento\s*R\$\s*([\d.]+,\d{2})/i);
-    const num = (s) => (s ? Number(s.replace(/\\./g, "").replace(",", ".")) : null);
+    const num = (s) => (s ? Number(s.replace(/\./g, "").replace(",", ".")) : null);
     return {
       mensal: mensal ? num(mensal[1]) : null,
       adesao: adesao ? num(adesao[1]) : null
@@ -197,86 +200,87 @@ async function lerValorPlano(page) {
   });
 }
 
-async function lerCoberturas(page) {
-  return page.evaluate(() => {
-    const itens = Array.from(document.querySelectorAll(".ui-datalist-item"));
-    return itens
-      .map((e) => (e.textContent || "").replace(/\\s+/g, " ").trim())
-      .filter((t) => t.length > 2)
-      .slice(0, 30);
-  });
-}
+async function fluxoPlano(page, placa, cidade, consultor, nomePlano) {
+  await irParaSimulacao(page);
 
-async function tentarCotar(env, placa, cidade, consultor, nomePlano) {
-  let s;
-  try {
-    s = await abrirSessao(env);
-    const dbg = { cidadeDigitada: titulo(cidade), plano: nomePlano };
+  const dbg = { cidadeDigitada: titulo(cidade), plano: nomePlano, consultorTentado: consultor };
 
-    dbg.consultor = await autocomplete(s.page, "consultor_input", consultor);
-    dbg.municipio = await autocomplete(s.page, "municipioCirculacao_input", titulo(cidade));
-    dbg.placa = await preencherPorNome(s.page, "placa", placa);
+  dbg.consultor = await autocomplete(page, "consultor_input", consultor);
+  dbg.municipio = await autocomplete(page, "municipioCirculacao_input", titulo(cidade));
+  dbg.placa = await preencherPorNome(page, "placa", placa);
 
-    await sleep(800);
-    await clicarBotao(s.page, "Continuar");
-    await sleep(5000);
+  await sleep(800);
+  await clicarBotao(page, "Continuar");
+  await sleep(5000);
 
-    const sel = await selecionarPlanoPorTexto(s.page, nomePlano);
-    dbg.selecao = sel;
-    if (!sel.ok) return { nome: nomePlano, erro: sel.motivo, dbg };
+  const sel = await selecionarPlanoPorTexto(page, nomePlano);
+  dbg.selecao = sel;
+  if (!sel.ok) return { nome: nomePlano, erro: sel.motivo, dbg };
 
-    await sleep(1500);
-    const coberturas = await lerCoberturas(s.page);
+  await sleep(1500);
+  const coberturas = await lerCoberturas(page);
 
-    await clicarBotao(s.page, "Continuar");
-    await sleep(6000);
+  await clicarBotao(page, "Continuar");
+  await sleep(6000);
 
-    const v = await lerValorPlano(s.page);
+  const v = await lerValorPlano(page);
 
-    return {
-      id: sel.valor,
-      nome: sel.texto.toUpperCase(),
-      valorMensal: v.mensal,
-      adesao: v.mensal,
-      coberturas: coberturas,
-      dbg
-    };
-  } catch (e) {
-    return { nome: nomePlano, erro: e.message };
-  } finally {
-    if (s) await s.browser.close().catch(() => {});
-  }
-}
-
-async function cotarUmPlano(env, placa, cidade, nomePlano) {
-  let ultimo = null;
-
-  for (const consultor of CONSULTORES) {
-    ultimo = await tentarCotar(env, placa, cidade, consultor, nomePlano);
-    if (ultimo.valorMensal) return ultimo;
-
-    const semCidade = ultimo.dbg && ultimo.dbg.municipio && ultimo.dbg.municipio.total === 0;
-
-    if (!semCidade) {
-      ultimo = await tentarCotar(env, placa, cidade, consultor, nomePlano);
-      if (ultimo.valorMensal) return ultimo;
-    }
-  }
-
-  return ultimo;
+  return {
+    id: sel.valor,
+    nome: sel.texto.toUpperCase(),
+    valorMensal: v.mensal,
+    adesao: v.mensal,
+    coberturas: coberturas,
+    dbg
+  };
 }
 
 async function cotarTodos(env, placa, cidade) {
-  return await Promise.all(
-    PLANOS.map((p) => cotarUmPlano(env, placa, cidade, p))
-  );
+  if (!env.BROWSER) throw new Error("binding BROWSER ausente");
+
+  const browser = await puppeteer.launch(env.BROWSER);
+
+  try {
+    const paginas = [];
+    for (let i = 0; i < PLANOS.length; i++) {
+      const p = await browser.newPage();
+      await p.setViewport({ width: 1366, height: 900 });
+      paginas.push(p);
+    }
+
+    await fazerLogin(paginas[0], env);
+
+    const resultados = await Promise.all(
+      PLANOS.map(async (nomePlano, i) => {
+        const page = paginas[i];
+        let ultimo = null;
+
+        for (const consultor of CONSULTORES) {
+          try {
+            ultimo = await fluxoPlano(page, placa, cidade, consultor, nomePlano);
+            if (ultimo.valorMensal) return ultimo;
+
+            const semCidade = ultimo.dbg && ultimo.dbg.municipio && ultimo.dbg.municipio.total === 0;
+            if (!semCidade) return ultimo;
+          } catch (e) {
+            ultimo = { nome: nomePlano, erro: e.message };
+          }
+        }
+
+        return ultimo || { nome: nomePlano, erro: "falhou" };
+      })
+    );
+
+    return resultados;
+  } finally {
+    await browser.close().catch(() => {});
+  }
 }
 
 async function diag(env, u) {
   const placa = (u.searchParams.get("placa") || "TZH5I83").toUpperCase();
   const cidade = u.searchParams.get("cidade") || "SAO PAULO";
-  const consultor = u.searchParams.get("consultor") || "PAULO";
-  const rel = { placa, cidade, consultor };
+  const rel = { placa, cidade };
   try {
     rel.resultados = await cotarTodos(env, placa, cidade);
     rel.planos = rel.resultados.filter((p) => p.valorMensal);
@@ -286,27 +290,13 @@ async function diag(env, u) {
   return json(rel);
 }
 
-async function cotacao(req, env, ctx) {
-  const u = new URL(req.url);
-
-  if (req.method === "GET") {
-    const id = u.searchParams.get("id");
-    if (!id) return json({ ok: false, mensagem: "id ausente" }, 400);
-    if (!env.JOBS) return json({ ok: false, mensagem: "KV JOBS ausente" }, 500);
-    const data = await env.JOBS.get("job:" + id, "json");
-    if (!data) return json({ ok: true, status: "pendente" });
-    return json(data);
-  }
-
+async function cotacao(req, env) {
   let body = {};
   try { body = await req.json(); } catch {}
   const placa = String(body.placa || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 7);
   const cidade = String(body.cidade || "").trim();
   if (placa.length !== 7) return json({ ok: false, mensagem: "Placa invalida." }, 400);
   if (cidade.length < 2) return json({ ok: false, mensagem: "Cidade invalida." }, 400);
-  if (!env.JOBS) return json({ ok: false, mensagem: "KV JOBS ausente" }, 500);
-
-  const jobId = crypto.randomUUID();
 
   let planos = [];
   let erro = null;
@@ -318,22 +308,15 @@ async function cotacao(req, env, ctx) {
     console.error("cotacao_falhou", e.message);
   }
 
-  const resultado = planos.length
-    ? { ok: true, status: "pronto", leadId: jobId, planos }
-    : {
-        ok: true,
-        status: "pronto",
-        leadId: jobId,
-        planos: [],
-        erro: erro,
-        mensagem: "Sistema de cotacao fora do ar, um especialista vai te chamar no WhatsApp em 5 minutos."
-      };
-
-  try {
-    await env.JOBS.put("job:" + jobId, JSON.stringify(resultado), { expirationTtl: 900 });
-  } catch (e) {
-    console.error("kv_put_falhou", e.message);
+  if (!planos.length) {
+    return json({
+      ok: true,
+      leadId: crypto.randomUUID(),
+      planos: [],
+      erro: erro,
+      mensagem: "Sistema de cotacao fora do ar, um especialista vai te chamar no WhatsApp em 5 minutos."
+    });
   }
 
-  return json({ ok: true, status: "pendente", jobId });
+  return json({ ok: true, leadId: crypto.randomUUID(), planos });
 }
