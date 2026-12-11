@@ -292,34 +292,32 @@ async function cotacao(req, env, ctx) {
 
   const jobId = crypto.randomUUID();
 
-  ctx.waitUntil((async () => {
-    let planos = [];
-    let erro = null;
-    try {
-      const r = await cotarTodos(env, placa, cidade, "PAULO");
-      planos = r.filter((p) => p.valorMensal);
-    } catch (e) {
-      erro = e.message;
-      console.error("cotacao_falhou", e.message);
-    }
+  let planos = [];
+  let erro = null;
+  try {
+    const r = await cotarTodos(env, placa, cidade, "PAULO");
+    planos = r.filter((p) => p.valorMensal);
+  } catch (e) {
+    erro = e.message;
+    console.error("cotacao_falhou", e.message);
+  }
 
-    const resultado = planos.length
-      ? { ok: true, status: "pronto", leadId: jobId, planos }
-      : {
-          ok: true,
-          status: "pronto",
-          leadId: jobId,
-          planos: [],
-          erro: erro,
-          mensagem: "Sistema de cotacao fora do ar, um especialista vai te chamar no WhatsApp em 5 minutos."
-        };
+  const resultado = planos.length
+    ? { ok: true, status: "pronto", leadId: jobId, planos }
+    : {
+        ok: true,
+        status: "pronto",
+        leadId: jobId,
+        planos: [],
+        erro: erro,
+        mensagem: "Sistema de cotacao fora do ar, um especialista vai te chamar no WhatsApp em 5 minutos."
+      };
 
-    try {
-      await env.JOBS.put("job:" + jobId, JSON.stringify(resultado), { expirationTtl: 900 });
-    } catch (e) {
-      console.error("kv_put_falhou", e.message);
-    }
-  })());
+  try {
+    await env.JOBS.put("job:" + jobId, JSON.stringify(resultado), { expirationTtl: 900 });
+  } catch (e) {
+    console.error("kv_put_falhou", e.message);
+  }
 
   return json({ ok: true, status: "pendente", jobId });
 }
