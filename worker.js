@@ -356,6 +356,105 @@ async function diag(env, u) {
   return json(rel);
 }
 
+async function hashMeta(text) {
+  const clean = String(text).toLowerCase().trim();
+  const data = new TextEncoder().encode(clean);
+  const buf = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(buf)).map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function enviarMeta(eventName, dados, env) {
+  if (!env.DATASET_ID || !env.META_ACCESS_TOKEN) return { ok: false, motivo: "meta nao configurado" };
+
+  const blocklist = String(env.TEST_BLOCKLIST || "").split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  const email = String(dados.email || "").toLowerCase().trim();
+  const tel = String(dados.telefone || "").replace(/\D/g, "");
+
+  if (blocklist.includes(email) || blocklist.includes(tel) || blocklist.includes("55" + tel)) {
+    return { ok: false, motivo: "blocklist" };
+  }
+
+  const user_data = {};
+  if (tel) {
+    let n = tel;
+    if (!n.startsWith("55")) n = "55" + n;
+    user_data.ph = await hashMeta(n);
+  }
+  if (email && email.indexOf("@") !== -1) user_data.em = await hashMeta(email);
+  if (dados.nome) {
+    const p = String(dados.nome).trim().split(" ");
+    if (p[0]) user_data.fn = await hashMeta(p[0]);
+    if (p.length > 1) user_data.ln = await hashMeta(p.slice(1).join(" "));
+  }
+  if (dados.cidade) user_data.ct = await hashMeta(dados.cidade);
+  if (dados.estado) user_data.st = await hashMeta(dados.estado);
+  if (dados.leadId) user_data.external_id = await hashMeta(String(dados.leadId));
+
+  const eventId = eventName + "_" + (dados.leadId || email || tel || crypto.randomUUID());
+
+  const evento = {
+    event_name: eventName,
+    event_id: eventId,
+    event_time: Math.floor(Date.now() / 1000),
+    action_source: "system_generated",
+    user_data: user_data,
+    custom_data: { value: Number(dados.valor || 0), currency: "BRL" }
+  };
+
+  const payload = { data: [evento], access_token: env.META_ACCESS_TOKEN };
+  if (env.TEST_EVENT_CODE) payload.test_event_code = env.TEST_EVENT_CODE;
+
+  try {
+    const res = await fetch("https://graph.facebook.com/v25.0/" + env.DATASET_ID + "/events", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    return { ok: res.ok, status: res.status };
+  } catch (e) {
+    return { ok: false, erro: e.message };
+  }
+}
+
+async function salvarHeaven(dados, env) {
+  if (!env.HEAVEN_API_TOKEN) return { ok: false, motivo: "heaven nao configurado" };
+
+  const url = env.HEAVEN_API_URL || "https://api.heavensender.com.br/api/crm/kanban/leads";
+
+  const tel = String(dados.whatsapp || "").replace(/\D/g, "");
+  const phoneNumber = tel ? (tel.startsWith("55") ? tel : "55" + tel) : "";
+
+  const body = {
+    name: dados.nome || "",
+    phoneNumber: phoneNumber,
+    email: dados.email || "",
+    message: dados.mensagem || "Cotacao online pelo site",
+    customFields: {
+      "732": dados.cidade || "",
+      "733": dados.modelo || "",
+      "747": dados.placa || "",
+      "748": dados.email || ""
+    }
+  };
+
+  if (dados.metaId) body.MetaID = dados.metaId;
+
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "Bearer " + env.HEAVEN_API_TOKEN
+      },
+      body: JSON.stringify(body)
+    });
+    const data = await res.json().catch(() => ({}));
+    return { ok: res.ok, status: res.status, data: data };
+  } catch (e) {
+    return { ok: false, erro: e.message };
+  }
+}
+
 async function cotacao(req, env) {
   let body = {};
   try { body = await req.json(); } catch {}
@@ -364,6 +463,27 @@ async function cotacao(req, env) {
   const uf = String(body.uf || "").trim().toUpperCase().slice(0, 2);
   if (placa.length !== 7) return json({ ok: false, mensagem: "Placa invalida." }, 400);
   if (cidade.length < 2) return json({ ok: false, mensagem: "Cidade invalida." }, 400);
+
+  const leadId = crypto.randomUUID();
+  const dadosLead = {
+    nome: body.nome,
+    telefone: body.whatsapp,
+    email: body.email,
+    cidade: cidade,
+    estado: uf,
+    leadId: leadId,
+    valor: 0
+  };
+  await enviarMeta("Lead", dadosLead, env);
+  await salvarHeaven({
+    nome: body.nome,
+    whatsapp: body.whatsapp,
+    email: body.email,
+    cidade: cidade + " - " + uf,
+    placa: placa,
+    modelo: body.modelo || "",
+    mensagem: "Cotacao online. Placa " + placa + " em " + cidade + "/" + uf + "."
+  }, env);
 
   let planos = [];
   let resultados = [];
@@ -382,12 +502,17 @@ async function cotacao(req, env) {
       : "Sistema de cotacao fora do ar, um especialista vai te chamar no WhatsApp em 5 minutos.";
     return json({
       ok: true,
-      leadId: crypto.randomUUID(),
+      leadId: leadId,
       planos: [],
       erro: erro,
       mensagem: mensagem
     });
   }
 
-  return json({ ok: true, leadId: crypto.randomUUID(), planos });
+  await enviarMeta("CompleteRegistration", {
+    ...dadosLead,
+    valor: planos[0].valorMensal || 0
+  }, env);
+
+  return json({ ok: true, leadId: leadId, planos });
 }
