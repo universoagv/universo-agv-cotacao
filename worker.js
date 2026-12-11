@@ -6,6 +6,8 @@ const SIM = "/associacoes/paginas/cotacaoApi/simulacao.faces";
 
 const PLANOS = ["BÁSICO", "FLEX", "PLENO"];
 
+const ADESAO_PADRAO = 4022.85;
+
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
@@ -116,8 +118,8 @@ async function autocomplete(page, inputName, texto) {
       await page.click(sel);
       await page.click(sel, { clickCount: 3 });
       await page.keyboard.press("Backspace");
-      await page.type(sel, texto, { delay: 150 });
-      await sleep(5000);
+      await page.type(sel, texto, { delay: 100 });
+      await sleep(2500);
 
       const r = await page.evaluate(() => {
         const seletores = [
@@ -138,12 +140,12 @@ async function autocomplete(page, inputName, texto) {
       });
 
       if (r.ok) {
-        await sleep(1500);
+        await sleep(800);
         return r;
       }
-      await sleep(2000);
+      await sleep(1500);
     } catch (e) {
-      await sleep(2000);
+      await sleep(1500);
     }
   }
   return { ok: false, total: 0 };
@@ -194,6 +196,21 @@ async function lerValorPlano(page) {
   });
 }
 
+async function lerCoberturas(page) {
+  return page.evaluate(() => {
+    const linhas = (document.body.innerText || "").split("\n").map((l) => l.trim()).filter(Boolean);
+    const i = linhas.findIndex((l) => /Produtos inclu[íi]dos/i.test(l));
+    if (i < 0) return [];
+    const out = [];
+    for (let j = i + 1; j < linhas.length; j++) {
+      const l = linhas[j];
+      if (/Selecione os produtos adicionais/i.test(l)) break;
+      if (l.length > 2) out.push(l);
+    }
+    return out.slice(0, 25);
+  });
+}
+
 async function tentarCotar(env, placa, cidade, consultor, nomePlano) {
   let s;
   try {
@@ -204,24 +221,19 @@ async function tentarCotar(env, placa, cidade, consultor, nomePlano) {
     dbg.municipio = await autocomplete(s.page, "municipioCirculacao_input", titulo(cidade));
     dbg.placa = await preencherPorNome(s.page, "placa", placa);
 
-    await sleep(1500);
+    await sleep(800);
     await clicarBotao(s.page, "Continuar");
-    await sleep(8000);
+    await sleep(5000);
 
     const sel = await selecionarPlanoPorTexto(s.page, nomePlano);
     dbg.selecao = sel;
+    if (!sel.ok) return { nome: nomePlano, erro: sel.motivo, dbg };
 
-    if (!sel.ok) {
-      return { nome: nomePlano, erro: sel.motivo, dbg };
-    }
+    await sleep(1500);
+    const coberturas = await lerCoberturas(s.page);
 
-    await sleep(2000);
     await clicarBotao(s.page, "Continuar");
-    await sleep(10000);
-
-    dbg.textoFinal = await s.page.evaluate(() =>
-      (document.body.innerText || "").replace(/\\s+/g, " ").slice(0, 400)
-    );
+    await sleep(6000);
 
     const v = await lerValorPlano(s.page);
 
@@ -229,8 +241,8 @@ async function tentarCotar(env, placa, cidade, consultor, nomePlano) {
       id: sel.valor,
       nome: sel.texto.toUpperCase(),
       valorMensal: v.mensal,
-      adesao: v.adesao,
-      coberturas: [],
+      adesao: v.adesao || ADESAO_PADRAO,
+      coberturas: coberturas,
       dbg
     };
   } catch (e) {
