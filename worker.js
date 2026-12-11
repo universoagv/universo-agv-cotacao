@@ -106,41 +106,70 @@ async function preencherPorNome(page, nome, valor) {
 
 async function autocomplete(page, inputName, texto) {
   const sel = '[name="' + inputName + '"]';
-  for (let tent = 1; tent <= 3; tent++) {
-    try {
-      await page.click(sel);
-      await page.click(sel, { clickCount: 3 });
-      await page.keyboard.press("Backspace");
-      await page.type(sel, texto, { delay: 100 });
-      await sleep(2500);
+  const normalizar = (s) =>
+    String(s || "")
+      .toLowerCase()
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-z]/g, "");
 
-      const r = await page.evaluate(() => {
-        const seletores = [
-          ".ui-autocomplete-items li",
-          ".ui-autocomplete-item",
-          ".ui-autocomplete-list li",
-          ".ui-autocomplete-panel li"
-        ];
-        for (const s of seletores) {
-          const itens = document.querySelectorAll(s);
-          if (itens.length) {
-            const lista = Array.from(itens).slice(0, 5).map((i) => (i.textContent || "").trim().slice(0, 50));
-            itens[0].click();
-            return { ok: true, total: itens.length, escolhido: lista[0], opcoes: lista };
+  const alvo = normalizar(texto);
+
+  const tentativas = [texto];
+  if (texto.length > 4) tentativas.push(texto.slice(0, 4));
+
+  for (const tentativa of tentativas) {
+    for (let t = 1; t <= 2; t++) {
+      try {
+        await page.click(sel);
+        await page.click(sel, { clickCount: 3 });
+        await page.keyboard.press("Backspace");
+        await page.type(sel, tentativa, { delay: 100 });
+        await sleep(2500);
+
+        const r = await page.evaluate((alvoNorm) => {
+          const norm = (s) =>
+            String(s || "")
+              .toLowerCase()
+              .normalize("NFD")
+              .replace(/[\u0300-\u036f]/g, "")
+              .replace(/[^a-z]/g, "");
+
+          const seletores = [
+            ".ui-autocomplete-items li",
+            ".ui-autocomplete-item",
+            ".ui-autocomplete-list li",
+            ".ui-autocomplete-panel li"
+          ];
+
+          for (const s of seletores) {
+            const itens = Array.from(document.querySelectorAll(s));
+            if (!itens.length) continue;
+
+            const lista = itens.slice(0, 8).map((i) => (i.textContent || "").trim().slice(0, 50));
+            let escolhido = itens.find((i) => norm(i.textContent).startsWith(alvoNorm));
+            if (!escolhido) escolhido = itens[0];
+
+            const textoEscolhido = (escolhido.textContent || "").trim().slice(0, 50);
+            escolhido.click();
+
+            return { ok: true, total: itens.length, escolhido: textoEscolhido, opcoes: lista };
           }
-        }
-        return { ok: false, total: 0 };
-      });
 
-      if (r.ok) {
-        await sleep(800);
-        return r;
+          return { ok: false, total: 0 };
+        }, alvo);
+
+        if (r.ok) {
+          await sleep(800);
+          return r;
+        }
+        await sleep(1200);
+      } catch (e) {
+        await sleep(1200);
       }
-      await sleep(1500);
-    } catch (e) {
-      await sleep(1500);
     }
   }
+
   return { ok: false, total: 0 };
 }
 
