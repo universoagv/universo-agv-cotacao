@@ -239,41 +239,32 @@ async function cotarTodos(env, placa, cidade) {
   if (!env.BROWSER) throw new Error("binding BROWSER ausente");
 
   const browser = await puppeteer.launch(env.BROWSER);
+  const page = await browser.newPage();
+  await page.setViewport({ width: 1366, height: 900 });
 
   try {
-    const paginas = [];
-    for (let i = 0; i < PLANOS.length; i++) {
-      const p = await browser.newPage();
-      await p.setViewport({ width: 1366, height: 900 });
-      paginas.push(p);
-    }
+    await fazerLogin(page, env);
 
-    await fazerLogin(paginas[0], env);
-
-    const resultados = await Promise.all(
-      PLANOS.map(async (nomePlano, i) => {
-        const page = paginas[i];
-        let ultimo = null;
-
-        for (const consultor of CONSULTORES) {
-          try {
-            ultimo = await fluxoPlano(page, placa, cidade, consultor, nomePlano);
-            if (ultimo.valorMensal) return ultimo;
-
-            const semCidade = ultimo.dbg && ultimo.dbg.municipio && ultimo.dbg.municipio.total === 0;
-            if (!semCidade) return ultimo;
-          } catch (e) {
-            ultimo = { nome: nomePlano, erro: e.message };
-          }
+    const resultados = [];
+    for (const nomePlano of PLANOS) {
+      let ultimo = null;
+      for (const consultor of CONSULTORES) {
+        try {
+          ultimo = await fluxoPlano(page, placa, cidade, consultor, nomePlano);
+          if (ultimo.valorMensal) break;
+          const semCidade = ultimo.dbg && ultimo.dbg.municipio && ultimo.dbg.municipio.total === 0;
+          if (!semCidade) break;
+        } catch (e) {
+          ultimo = { nome: nomePlano, erro: e.message };
         }
-
-        return ultimo || { nome: nomePlano, erro: "falhou" };
-      })
-    );
+      }
+      resultados.push(ultimo || { nome: nomePlano, erro: "falhou" });
+    }
 
     return resultados;
   } finally {
-    await browser.close().catch(() => {});
+    try { await page.close(); } catch (e) {}
+    try { await browser.close(); } catch (e) {}
   }
 }
 
