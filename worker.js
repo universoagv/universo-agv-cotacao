@@ -4,7 +4,6 @@ const BASE = "https://agv.evex7.com.br";
 const LOGIN = "/associacoes/login.faces";
 const SIM = "/associacoes/paginas/cotacaoApi/simulacao.faces";
 
-const PLANOS = ["BÁSICO", "FLEX", "PLENO"];
 const CONSULTORES = ["DELISANGELA", "PAULO"];
 
 const CORS = {
@@ -155,28 +154,6 @@ async function clicarBotao(page, texto) {
   }, texto);
 }
 
-async function selecionarPlanoPorTexto(page, trecho) {
-  const info = await page.evaluate((t) => {
-    const sel = document.querySelector('[name="tipoCota_input"]');
-    if (!sel) return { ok: false, motivo: "select ausente" };
-    const opcoes = Array.from(sel.options).map((o) => ({ v: o.value, t: (o.textContent || "").trim() }));
-    const opt = Array.from(sel.options).find((o) => (o.textContent || "").toUpperCase().includes(t.toUpperCase()));
-    if (!opt) return { ok: false, motivo: "opcao nao encontrada", opcoes };
-    return { ok: true, valor: opt.value, texto: (opt.textContent || "").trim(), opcoes };
-  }, trecho);
-
-  if (!info.ok) return info;
-
-  try {
-    await page.select('[name="tipoCota_input"]', info.valor);
-  } catch (e) {
-    return { ok: false, motivo: "page.select falhou: " + e.message, opcoes: info.opcoes };
-  }
-
-  await sleep(1000);
-  return info;
-}
-
 async function lerCoberturas(page) {
   return page.evaluate(() => {
     const itens = Array.from(document.querySelectorAll(".ui-datalist-item"));
@@ -184,6 +161,23 @@ async function lerCoberturas(page) {
       .map((e) => (e.textContent || "").replace(/\s+/g, " ").trim())
       .filter((t) => t.length > 2)
       .slice(0, 30);
+  });
+}
+
+async function lerErro(page) {
+  return page.evaluate(() => {
+    const seletores = [
+      ".ui-messages-error",
+      ".ui-message-error",
+      ".ui-growl-message"
+    ];
+    for (const seletor of seletores) {
+      const mensagens = Array.from(document.querySelectorAll(seletor))
+        .map((el) => (el.textContent || "").replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+      if (mensagens.length) return mensagens.join("; ");
+    }
+    return "";
   });
 }
 
@@ -200,10 +194,30 @@ async function lerValorPlano(page) {
   });
 }
 
-async function fluxoPlano(page, placa, cidade, consultor, nomePlano) {
+async function lerOpcoesPlano(page) {
+  return page.evaluate(() => {
+    const sel = document.querySelector('[name="tipoCota_input"]');
+    if (!sel) return [];
+    return Array.from(sel.options)
+      .filter((o) => o.value)
+      .map((o) => ({ v: o.value, t: (o.textContent || "").trim() }));
+  });
+}
+
+async function selecionarPorValor(page, valor) {
+  try {
+    await page.select('[name="tipoCota_input"]', valor);
+    await sleep(1000);
+    return { ok: true, valor: valor };
+  } catch (e) {
+    return { ok: false, motivo: e.message };
+  }
+}
+
+async function fluxoPlano(page, placa, cidade, consultor, indice) {
   await irParaSimulacao(page);
 
-  const dbg = { cidadeDigitada: titulo(cidade), plano: nomePlano, consultorTentado: consultor };
+  const dbg = { cidadeDigitada: titulo(cidade), indice: indice, consultorTentado: consultor };
 
   dbg.consultor = await autocomplete(page, "consultor_input", consultor);
   dbg.municipio = await autocomplete(page, "municipioCirculacao_input", titulo(cidade));
@@ -213,9 +227,21 @@ async function fluxoPlano(page, placa, cidade, consultor, nomePlano) {
   await clicarBotao(page, "Continuar");
   await sleep(5000);
 
-  const sel = await selecionarPlanoPorTexto(page, nomePlano);
+  const opcoes = await lerOpcoesPlano(page);
+  dbg.opcoes = opcoes;
+
+  if (!opcoes.length) {
+    const motivo = await lerErro(page);
+    dbg.erroPagina = motivo;
+    return { nome: "plano " + (indice + 1), erro: motivo || "sem planos disponiveis", dbg };
+  }
+
+  if (indice >= opcoes.length) return null;
+
+  const opt = opcoes[indice];
+  const sel = await selecionarPorValor(page, opt.v);
   dbg.selecao = sel;
-  if (!sel.ok) return { nome: nomePlano, erro: sel.motivo, dbg };
+  if (!sel.ok) return { nome: opt.t, erro: sel.motivo, dbg };
 
   await sleep(1500);
   const coberturas = await lerCoberturas(page);
@@ -226,12 +252,12 @@ async function fluxoPlano(page, placa, cidade, consultor, nomePlano) {
   const v = await lerValorPlano(page);
 
   return {
-    id: sel.valor,
-    nome: sel.texto.toUpperCase(),
+    id: opt.v,
+    nome: opt.t.toUpperCase(),
     valorMensal: v.mensal,
     adesao: v.mensal,
     coberturas: coberturas,
-    dbg
+    dbg: dbg
   };
 }
 
@@ -246,19 +272,21 @@ async function cotarTodos(env, placa, cidade) {
     await fazerLogin(page, env);
 
     const resultados = [];
-    for (const nomePlano of PLANOS) {
-      let ultimo = null;
+    for (let i = 0; i < 3; i++) {
+      let r = null;
       for (const consultor of CONSULTORES) {
         try {
-          ultimo = await fluxoPlano(page, placa, cidade, consultor, nomePlano);
-          if (ultimo.valorMensal) break;
-          const semCidade = ultimo.dbg && ultimo.dbg.municipio && ultimo.dbg.municipio.total === 0;
+          r = await fluxoPlano(page, placa, cidade, consultor, i);
+          if (r === null) break;
+          if (r.valorMensal) break;
+          const semCidade = r.dbg && r.dbg.municipio && r.dbg.municipio.total === 0;
           if (!semCidade) break;
         } catch (e) {
-          ultimo = { nome: nomePlano, erro: e.message };
+          r = { nome: "plano " + (i + 1), erro: e.message };
         }
       }
-      resultados.push(ultimo || { nome: nomePlano, erro: "falhou" });
+      if (r === null) break;
+      resultados.push(r);
     }
 
     return resultados;
