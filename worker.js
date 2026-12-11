@@ -265,33 +265,41 @@ async function cotarTodos(env, placa, cidade) {
   if (!env.BROWSER) throw new Error("binding BROWSER ausente");
 
   const browser = await puppeteer.launch(env.BROWSER);
-  const page = await browser.newPage();
-  await page.setViewport({ width: 1366, height: 900 });
 
   try {
-    await fazerLogin(page, env);
+    const primeira = await browser.newPage();
+    await primeira.setViewport({ width: 1366, height: 900 });
+    await fazerLogin(primeira, env);
+    try { await primeira.close(); } catch (e) {}
 
     const resultados = [];
     for (let i = 0; i < 3; i++) {
+      const page = await browser.newPage();
+      await page.setViewport({ width: 1366, height: 900 });
+
       let r = null;
-      for (const consultor of CONSULTORES) {
-        try {
-          r = await fluxoPlano(page, placa, cidade, consultor, i);
-          if (r === null) break;
-          if (r.valorMensal) break;
-          const semCidade = r.dbg && r.dbg.municipio && r.dbg.municipio.total === 0;
-          if (!semCidade) break;
-        } catch (e) {
-          r = { nome: "plano " + (i + 1), erro: e.message };
+      try {
+        for (const consultor of CONSULTORES) {
+          try {
+            r = await fluxoPlano(page, placa, cidade, consultor, i);
+            if (r === null) break;
+            if (r.valorMensal) break;
+            const semCidade = r.dbg && r.dbg.municipio && r.dbg.municipio.total === 0;
+            if (!semCidade) break;
+          } catch (e) {
+            r = { nome: "plano " + (i + 1), erro: e.message };
+          }
         }
+      } finally {
+        try { await page.close(); } catch (e) {}
       }
+
       if (r === null) break;
       resultados.push(r);
     }
 
     return resultados;
   } finally {
-    try { await page.close(); } catch (e) {}
     try { await browser.close(); } catch (e) {}
   }
 }
