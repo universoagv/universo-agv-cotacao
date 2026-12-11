@@ -198,17 +198,11 @@ async function lerValorPlano(page) {
 
 async function lerCoberturas(page) {
   return page.evaluate(() => {
-    const todos = Array.from(document.querySelectorAll("*"));
-    const titulo = todos.find((e) => {
-      const t = (e.textContent || "").trim();
-      return /Produtos inclu[íi]dos/i.test(t) && t.length < 40 && e.children.length === 0;
-    });
-    if (!titulo) return { achou: false };
-    const pai = titulo.parentElement;
-    return {
-      achou: true,
-      htmlPai: pai ? pai.outerHTML.slice(0, 2500) : null
-    };
+    const itens = Array.from(document.querySelectorAll(".ui-datalist-item"));
+    return itens
+      .map((e) => (e.textContent || "").replace(/\\s+/g, " ").trim())
+      .filter((t) => t.length > 2)
+      .slice(0, 30);
   });
 }
 
