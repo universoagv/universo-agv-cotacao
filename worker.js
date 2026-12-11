@@ -198,16 +198,17 @@ async function lerValorPlano(page) {
 
 async function lerCoberturas(page) {
   return page.evaluate(() => {
-    const linhas = (document.body.innerText || "").split("\n").map((l) => l.trim()).filter(Boolean);
-    const i = linhas.findIndex((l) => /Produtos inclu[íi]dos/i.test(l));
-    if (i < 0) return [];
-    const out = [];
-    for (let j = i + 1; j < linhas.length; j++) {
-      const l = linhas[j];
-      if (/Selecione os produtos adicionais/i.test(l)) break;
-      if (l.length > 2) out.push(l);
-    }
-    return out.slice(0, 25);
+    const todos = Array.from(document.querySelectorAll("*"));
+    const titulo = todos.find((e) => {
+      const t = (e.textContent || "").trim();
+      return /Produtos inclu[íi]dos/i.test(t) && t.length < 40 && e.children.length === 0;
+    });
+    if (!titulo) return { achou: false };
+    const pai = titulo.parentElement;
+    return {
+      achou: true,
+      htmlPai: pai ? pai.outerHTML.slice(0, 2500) : null
+    };
   });
 }
 
@@ -241,7 +242,7 @@ async function tentarCotar(env, placa, cidade, consultor, nomePlano) {
       id: sel.valor,
       nome: sel.texto.toUpperCase(),
       valorMensal: v.mensal,
-      adesao: v.adesao || ADESAO_PADRAO,
+      adesao: v.mensal,
       coberturas: coberturas,
       dbg
     };
