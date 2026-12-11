@@ -154,27 +154,25 @@ async function clicarBotao(page, texto) {
 }
 
 async function selecionarPlanoPorTexto(page, trecho) {
-  return page.evaluate((t) => {
+  const info = await page.evaluate((t) => {
     const sel = document.querySelector('[name="tipoCota_input"]');
     if (!sel) return { ok: false, motivo: "select ausente" };
-
-    const opcoes = Array.from(sel.options).map((o) => ({
-      v: o.value,
-      t: (o.textContent || "").trim()
-    }));
-
-    const opt = Array.from(sel.options).find((o) =>
-      (o.textContent || "").toUpperCase().includes(t.toUpperCase())
-    );
-
+    const opcoes = Array.from(sel.options).map((o) => ({ v: o.value, t: (o.textContent || "").trim() }));
+    const opt = Array.from(sel.options).find((o) => (o.textContent || "").toUpperCase().includes(t.toUpperCase()));
     if (!opt) return { ok: false, motivo: "opcao nao encontrada", opcoes };
-
-    sel.value = opt.value;
-    sel.dispatchEvent(new Event("change", { bubbles: true }));
-    sel.dispatchEvent(new Event("blur", { bubbles: true }));
-
     return { ok: true, valor: opt.value, texto: (opt.textContent || "").trim(), opcoes };
   }, trecho);
+
+  if (!info.ok) return info;
+
+  try {
+    await page.select('[name="tipoCota_input"]', info.valor);
+  } catch (e) {
+    return { ok: false, motivo: "page.select falhou: " + e.message, opcoes: info.opcoes };
+  }
+
+  await sleep(1000);
+  return info;
 }
 
 async function lerValorPlano(page) {
