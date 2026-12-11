@@ -111,36 +111,42 @@ async function preencherPorNome(page, nome, valor) {
 
 async function autocomplete(page, inputName, texto) {
   const sel = '[name="' + inputName + '"]';
-  try {
-    await page.click(sel);
-    await page.click(sel, { clickCount: 3 });
-    await page.keyboard.press("Backspace");
-    await page.type(sel, texto, { delay: 150 });
-    await sleep(4000);
+  for (let tent = 1; tent <= 3; tent++) {
+    try {
+      await page.click(sel);
+      await page.click(sel, { clickCount: 3 });
+      await page.keyboard.press("Backspace");
+      await page.type(sel, texto, { delay: 150 });
+      await sleep(5000);
 
-    const r = await page.evaluate(() => {
-      const seletores = [
-        ".ui-autocomplete-items li",
-        ".ui-autocomplete-item",
-        ".ui-autocomplete-list li",
-        ".ui-autocomplete-panel li"
-      ];
-      for (const s of seletores) {
-        const itens = document.querySelectorAll(s);
-        if (itens.length) {
-          const lista = Array.from(itens).slice(0, 5).map((i) => (i.textContent || "").trim().slice(0, 50));
-          itens[0].click();
-          return { ok: true, total: itens.length, escolhido: lista[0], opcoes: lista };
+      const r = await page.evaluate(() => {
+        const seletores = [
+          ".ui-autocomplete-items li",
+          ".ui-autocomplete-item",
+          ".ui-autocomplete-list li",
+          ".ui-autocomplete-panel li"
+        ];
+        for (const s of seletores) {
+          const itens = document.querySelectorAll(s);
+          if (itens.length) {
+            const lista = Array.from(itens).slice(0, 5).map((i) => (i.textContent || "").trim().slice(0, 50));
+            itens[0].click();
+            return { ok: true, total: itens.length, escolhido: lista[0], opcoes: lista };
+          }
         }
-      }
-      return { ok: false, total: 0 };
-    });
+        return { ok: false, total: 0 };
+      });
 
-    await sleep(1500);
-    return r;
-  } catch (e) {
-    return { ok: false, erro: e.message };
+      if (r.ok) {
+        await sleep(1500);
+        return r;
+      }
+      await sleep(2000);
+    } catch (e) {
+      await sleep(2000);
+    }
   }
+  return { ok: false, total: 0 };
 }
 
 async function clicarBotao(page, texto) {
