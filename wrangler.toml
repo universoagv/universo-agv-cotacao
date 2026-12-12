@@ -16,3 +16,6 @@ TEST_BLOCKLIST = "31981020786,paulocardoso2202@gmail.com"
 [[kv_namespaces]]
 binding = "JOBS"
 id = "70106f631c594d668314e53d7c5a4419"
+
+[observability]
+enabled = true
