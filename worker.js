@@ -458,7 +458,8 @@ async function salvarHeaven(dados, env) {
 
 async function diagAdesao(env, u) {
   const linha = Number(u.searchParams.get("linha") || "0");
-  const rel = { linha: linha, passos: [] };
+  const cpf = (u.searchParams.get("cpf") || "").replace(/\D/g, "");
+  const rel = { linha: linha, cpfInformado: cpf.length > 0, passos: [] };
   let browser;
 
   try {
@@ -471,47 +472,62 @@ async function diagAdesao(env, u) {
 
     await page.goto(BASE + SIM, { waitUntil: "networkidle2", timeout: 45000 });
     await sleep(4000);
-    rel.passos.push("lista aberta");
 
     const seletor = "#tabelaResultado\\:" + linha + "\\:btnAdesaoOcr";
-    const clicou = await page.evaluate((sel) => {
+    await page.evaluate((sel) => {
       const el = document.querySelector(sel);
-      if (!el) return false;
-      el.click();
-      return true;
+      if (el) el.click();
     }, seletor);
-
-    rel.clicouAdesao = clicou;
     await sleep(8000);
-    rel.passos.push("adesao acionada");
+    rel.passos.push("adesao aberta");
 
-    rel.texto = await page.evaluate(() =>
-      (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 1500)
+    if (cpf) {
+      const okCpf = await page.evaluate((v) => {
+        const el = document.querySelector('[name="j_idt3167:cpfCnpjCliente"]');
+        if (!el) return false;
+        el.focus();
+        el.value = v;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        el.blur();
+        return true;
+      }, cpf);
+      rel.cpfPreenchido = okCpf;
+      await sleep(1500);
+    }
+
+    const okPlano = await page.evaluate(() => {
+      const sel = document.querySelector('[name="cotacaoCotaValores_input"]');
+      if (!sel) return { ok: false };
+      const opt = Array.from(sel.options).find((o) => o.value);
+      if (!opt) return { ok: false };
+      sel.value = opt.value;
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+      return { ok: true, valor: opt.value, texto: (opt.textContent || "").trim().slice(0, 60) };
+    });
+    rel.planoSelecionado = okPlano;
+    await sleep(1500);
+
+    const clicou = await page.evaluate(() => {
+      const b = Array.from(document.querySelectorAll("button, a"))
+        .find((x) => /^\s*continuar\s*$/i.test((x.textContent || "").trim()));
+      if (b) { b.click(); return true; }
+      return false;
+    });
+    rel.clicouContinuar = clicou;
+    await sleep(10000);
+
+    rel.textoDepois = await page.evaluate(() =>
+      (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 1200)
     );
 
-    rel.inputs = await page.evaluate(() => {
+    rel.erros = await page.evaluate(() => {
       const out = [];
-      document.querySelectorAll("input, select, textarea").forEach((el) => {
-        if (!el.name || el.type === "hidden") return;
-        out.push({
-          name: el.name,
-          type: el.type || el.tagName.toLowerCase(),
-          id: el.id || "",
-          placeholder: el.placeholder || ""
-        });
+      document.querySelectorAll(".ui-messages-error-summary, .ui-message-error-detail, .ui-messages-error-detail").forEach((e) => {
+        const t = (e.textContent || "").trim();
+        if (t) out.push(t);
       });
-      return out.slice(0, 40);
-    });
-
-    rel.botoes = await page.evaluate(() => {
-      const out = [];
-      document.querySelectorAll("button, a").forEach((b) => {
-        const t = (b.textContent || "").trim();
-        if (t.length > 0 && t.length < 40) {
-          out.push({ tag: b.tagName, texto: t, id: b.id || "" });
-        }
-      });
-      return out.slice(0, 30);
+      return out;
     });
 
   } catch (e) {
