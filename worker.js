@@ -574,13 +574,26 @@ async function contratar(req, env) {
     await sleep(4000);
     rel.passos.push("lista aberta");
 
-    const abriu = await page.evaluate(() => {
-      const el = document.querySelector("#tabelaResultado\\:0\\:btnAdesaoOcr");
+    const linha = await page.evaluate((pl) => {
+      const linhas = Array.from(document.querySelectorAll("tr"));
+      for (let i = 0; i < linhas.length; i++) {
+        const t = (linhas[i].textContent || "").toUpperCase();
+        if (t.indexOf(pl) !== -1) return i;
+      }
+      return -1;
+    }, placa);
+
+    rel.linhaEncontrada = linha;
+    if (linha < 0) throw new Error("simulacao da placa " + placa + " nao encontrada");
+
+    const abriu = await page.evaluate((idx) => {
+      const el = document.querySelector("#tabelaResultado\\:" + idx + "\\:btnAdesaoOcr");
       if (!el) return false;
       el.click();
       return true;
-    });
-    if (!abriu) throw new Error("botao de adesao nao encontrado");
+    }, linha);
+
+    if (!abriu) throw new Error("botao de adesao nao encontrado na linha " + linha);
     await sleep(8000);
     rel.passos.push("adesao aberta");
 
@@ -595,7 +608,22 @@ async function contratar(req, env) {
       return true;
     }, cpf);
     rel.cpfPreenchido = preencheuCpf;
-    await sleep(2000);
+
+    await sleep(1500);
+
+    const verificou = await page.evaluate(() => {
+      const b = Array.from(document.querySelectorAll("button, a"))
+        .find((x) => /^\s*verificar\s*$/i.test((x.textContent || "").trim()));
+      if (b) { b.click(); return true; }
+      return false;
+    });
+    rel.clicouVerificar = verificou;
+    await sleep(8000);
+    rel.passos.push("cpf verificado");
+
+    rel.textoAposVerificar = await page.evaluate(() =>
+      (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 800)
+    );
 
     await page.evaluate(() => {
       const b = Array.from(document.querySelectorAll("button, a"))
