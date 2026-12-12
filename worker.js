@@ -587,35 +587,45 @@ async function contratar(req, env) {
       (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 1500)
     );
 
-    const botaoId = await page.evaluate((pl) => {
-      const botoes = Array.from(document.querySelectorAll("a[id*='btnAdesaoOcr']"));
-      for (const btn of botoes) {
-        let el = btn;
-        for (let i = 0; i < 12 && el; i++) {
-          const txt = (el.textContent || "").toUpperCase();
-          const qtd = el.querySelectorAll("a[id*='btnAdesaoOcr']").length;
-          if (txt.indexOf(pl) !== -1 && qtd === 1) return btn.id;
-          el = el.parentElement;
-        }
-      }
-      return null;
+    const filtrou = await page.evaluate((pl) => {
+      const el = document.querySelector('[name="nomeCliente2"]');
+      if (!el) return false;
+      el.focus();
+      el.value = pl;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      el.blur();
+      return true;
     }, placa);
 
-    rel.botaoEncontrado = botaoId;
+    rel.filtroPreenchido = filtrou;
+    await sleep(1500);
+
+    const pesquisou = await page.evaluate(() => {
+      const b = Array.from(document.querySelectorAll("button, a"))
+        .find((x) => /^\s*pesquisar\s*$/i.test((x.textContent || "").trim()));
+      if (b) { b.click(); return true; }
+      return false;
+    });
+    rel.pesquisou = pesquisou;
+    await sleep(8000);
+
+    rel.textoFiltrado = await page.evaluate(() =>
+      (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 800)
+    );
+
     rel.totalBotoes = await page.evaluate(() =>
       document.querySelectorAll("a[id*='btnAdesaoOcr']").length
     );
 
-    if (!botaoId) throw new Error("simulacao da placa " + placa + " nao encontrada");
-
-    const abriu = await page.evaluate((id) => {
-      const el = document.getElementById(id);
+    const abriu = await page.evaluate(() => {
+      const el = document.getElementById("tabelaResultado:0:btnAdesaoOcr");
       if (!el) return false;
       el.click();
       return true;
-    }, botaoId);
+    });
 
-    if (!abriu) throw new Error("botao de adesao nao encontrado");
+    if (!abriu) throw new Error("botao de adesao nao encontrado apos filtrar");
     await sleep(8000);
     rel.passos.push("adesao aberta");
 
