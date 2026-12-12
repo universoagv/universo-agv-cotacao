@@ -51,6 +51,13 @@ export default {
       });
     }
     if (u.pathname === "/api/diag") return diag(env, u);
+    if (u.pathname === "/api/diag-veiculo") {
+      const k = u.searchParams.get("key") || req.headers.get("X-Key") || "";
+      if (!env.CONTRATAR_KEY || k !== env.CONTRATAR_KEY) {
+        return json({ ok: false, error: "unauthorized" }, 401);
+      }
+      return diagVeiculo(env, u);
+    }
     if (u.pathname === "/api/diag-adesao") return diagAdesao(env, u);
     if (u.pathname === "/api/cotacao") return cotacao(req, env);
     if (u.pathname === "/api/contratar" && req.method === "POST") return contratar(req, env);
@@ -254,7 +261,147 @@ async function selecionarPorValor(page, valor) {
   }
 }
 
-async function fluxoPlano(page, placa, cidade, uf, consultor, indice) {
+async function detectarOpcoesVeiculo(page) {
+  return page.evaluate(() => {
+    const out = [];
+    const vistos = new Set();
+    const add = (id, label, origem, campo) => {
+      const t = String(label || "").replace(/\s+/g, " ").trim();
+      if (!t || t.length < 3) return;
+      if (/^(selecione|escolha|--)/i.test(t)) return;
+      const key = String(id || "") + "|" + t.toLowerCase();
+      if (vistos.has(key)) return;
+      vistos.add(key);
+      out.push({ id: String(id == null ? "" : id), label: t, origem, campo: campo || "" });
+    };
+
+    document.querySelectorAll("select").forEach((sel) => {
+      const nome = (sel.name || "") + " " + (sel.id || "");
+      if (/tipoCota/i.test(nome)) return;
+      const opts = Array.from(sel.options || []).filter((o) => o.value);
+      if (!opts.length) return;
+      const parece = /modelo|veic|vers|fipe|marca|ano/i.test(nome) ||
+        opts.some((o) => /\b(19|20)\d{2}\b/.test(o.textContent || ""));
+      if (!parece) return;
+      opts.forEach((o) => add(o.value, o.textContent, "select", sel.name));
+    });
+
+    document.querySelectorAll("input[type=radio]").forEach((r) => {
+      const lab = r.id ? document.querySelector('label[for="' + r.id + '"]') : null;
+      const cont = r.closest("label") || r.closest("td") || r.closest("div");
+      const txt = (lab ? lab.textContent : "") || (cont ? cont.textContent : "") || r.value;
+      add(r.value, txt, "radio", r.name);
+    });
+
+    [".ui-datalist-item", ".ui-selectonelistbox-item", ".ui-selectlistbox-item",
+     ".ui-autocomplete-item", ".ui-dialog tbody tr", "table tbody tr"].forEach((s) => {
+      document.querySelectorAll(s).forEach((el2) => {
+        const txt = (el2.textContent || "").replace(/\s+/g, " ").trim();
+        if (txt.length < 4 || txt.length > 160) return;
+        if (!/\b(19|20)\d{2}\b/.test(txt) && !/fipe/i.test(txt) &&
+            !/honda|yamaha|toyota|volks|chevrolet|fiat|ford|renault|hyundai|jeep|nissan|moto/i.test(txt)) return;
+        add(txt, txt, "item", s);
+      });
+    });
+
+    return out.slice(0, 40);
+  });
+}
+
+async function selecionarOpcaoVeiculo(page, alvo) {
+  const ok = await page.evaluate((a) => {
+    const norm = (s) => String(s || "").toLowerCase().normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]/g, "");
+    const alvoId = String(a.id || "");
+    const alvoTxt = norm(a.label || "");
+
+    for (const sel of Array.from(document.querySelectorAll("select"))) {
+      const nome = (sel.name || "") + " " + (sel.id || "");
+      if (/tipoCota/i.test(nome)) continue;
+      const opt = Array.from(sel.options || []).find((o) =>
+        (alvoId && o.value === alvoId) || (alvoTxt && norm(o.textContent) === alvoTxt));
+      if (opt) {
+        sel.value = opt.value;
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+        return { ok: true, tipo: "select", texto: (opt.textContent || "").trim() };
+      }
+    }
+
+    for (const r of Array.from(document.querySelectorAll("input[type=radio]"))) {
+      const lab = r.id ? document.querySelector('label[for="' + r.id + '"]') : null;
+      const cont = r.closest("label") || r.closest("td") || r.closest("div");
+      const txt = (lab ? lab.textContent : "") || (cont ? cont.textContent : "") || r.value;
+      if ((alvoId && r.value === alvoId) || (alvoTxt && norm(txt) === alvoTxt)) {
+        r.click();
+        return { ok: true, tipo: "radio", texto: String(txt).trim().slice(0, 80) };
+      }
+    }
+
+    const itens = Array.from(document.querySelectorAll(
+      ".ui-datalist-item, .ui-selectonelistbox-item, .ui-selectlistbox-item, .ui-autocomplete-item, .ui-dialog tbody tr, table tbody tr"));
+    for (const el2 of itens) {
+      const txt = (el2.textContent || "").replace(/\s+/g, " ").trim();
+      if (!txt) continue;
+      if (alvoTxt && norm(txt) === alvoTxt) {
+        (el2.querySelector("a, button") || el2).click();
+        return { ok: true, tipo: "item", texto: txt.slice(0, 80) };
+      }
+    }
+    return { ok: false };
+  }, alvo);
+  if (ok.ok) await sleep(2500);
+  return ok;
+}
+
+async function diagVeiculo(env, u) {
+  const placa = (u.searchParams.get("placa") || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 7);
+  const cidade = u.searchParams.get("cidade") || "";
+  const uf = (u.searchParams.get("uf") || "").toUpperCase().slice(0, 2);
+  const rel = { placa, cidade, uf };
+  if (placa.length !== 7) {
+    rel.erro = "use ?placa=ABC1D23&cidade=SAO PAULO&uf=SP";
+    return json(rel);
+  }
+
+  let browser;
+  try {
+    browser = await puppeteer.launch(env.BROWSER);
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1366, height: 900 });
+    await fazerLogin(page, env);
+    await irParaSimulacao(page);
+    rel.consultor = await autocomplete(page, "consultor_input", CONSULTORES[0]);
+    rel.municipio = await autocomplete(page, "municipioCirculacao_input", titulo(cidade), uf);
+    rel.placaPreenchida = await preencherPorNome(page, "placa", placa);
+    await sleep(800);
+    await clicarBotao(page, "Continuar");
+    await sleep(6000);
+    rel.opcoesPlano = await lerOpcoesPlano(page);
+    rel.veiculos = await detectarOpcoesVeiculo(page);
+    rel.erroPagina = await lerErro(page);
+    rel.selects = await page.evaluate(() => Array.from(document.querySelectorAll("select")).map((s) => ({
+      name: s.name || "", id: s.id || "",
+      options: Array.from(s.options || []).slice(0, 20).map((o) => ({ v: o.value, t: (o.textContent || "").trim().slice(0, 60) }))
+    })));
+    rel.radios = await page.evaluate(() => Array.from(document.querySelectorAll("input[type=radio]")).slice(0, 30).map((r) => {
+      const lab = r.id ? document.querySelector('label[for="' + r.id + '"]') : null;
+      return { name: r.name || "", value: r.value || "", label: lab ? (lab.textContent || "").trim().slice(0, 80) : "" };
+    }));
+    rel.listas = await page.evaluate(() => Array.from(document.querySelectorAll(
+      ".ui-datalist-item, .ui-selectonelistbox-item, .ui-selectlistbox-item, table tbody tr"))
+      .slice(0, 30).map((e) => (e.textContent || "").replace(/\s+/g, " ").trim().slice(0, 120)));
+    rel.dialogos = await page.evaluate(() => Array.from(document.querySelectorAll(".ui-dialog"))
+      .slice(0, 5).map((e) => (e.textContent || "").replace(/\s+/g, " ").trim().slice(0, 400)));
+    rel.texto = await page.evaluate(() => (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 2500));
+  } catch (e) {
+    rel.erro = e.message;
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+  }
+  return json(rel);
+}
+
+async function fluxoPlano(page, placa, cidade, uf, consultor, indice, veiculo) {
   await irParaSimulacao(page);
 
   const dbg = { cidadeDigitada: titulo(cidade), indice: indice, consultorTentado: consultor };
@@ -267,7 +414,21 @@ async function fluxoPlano(page, placa, cidade, uf, consultor, indice) {
   await clicarBotao(page, "Continuar");
   await sleep(5000);
 
-  const opcoes = await lerOpcoesPlano(page);
+  let opcoes = await lerOpcoesPlano(page);
+  if (!opcoes.length) {
+    const veiculos = await detectarOpcoesVeiculo(page);
+    dbg.veiculosDetectados = veiculos;
+    if (veiculos.length) {
+      if (!veiculo && veiculos.length > 1) return { erro: "selecao_necessaria", opcoes: veiculos, dbg };
+      const alvo = veiculo || veiculos[0];
+      dbg.selecaoVeiculo = await selecionarOpcaoVeiculo(page, alvo);
+      dbg.veiculoEscolhido = alvo.label;
+      await sleep(1500);
+      await clicarBotao(page, "Continuar");
+      await sleep(5000);
+      opcoes = await lerOpcoesPlano(page);
+    }
+  }
   dbg.opcoes = opcoes;
 
   if (!opcoes.length) {
@@ -301,7 +462,7 @@ async function fluxoPlano(page, placa, cidade, uf, consultor, indice) {
   };
 }
 
-async function cotarTodos(env, placa, cidade, uf) {
+async function cotarTodos(env, placa, cidade, uf, veiculo) {
   if (!env.BROWSER) throw new Error("binding BROWSER ausente");
 
   const browser = await puppeteer.launch(env.BROWSER);
@@ -313,6 +474,7 @@ async function cotarTodos(env, placa, cidade, uf) {
     try { await primeira.close(); } catch (e) {}
 
     const resultados = [];
+    let selecao = null;
     for (let i = 0; i < 3; i++) {
       const page = await browser.newPage();
       await page.setViewport({ width: 1366, height: 900 });
@@ -321,7 +483,8 @@ async function cotarTodos(env, placa, cidade, uf) {
       try {
         for (const consultor of CONSULTORES) {
           try {
-            r = await fluxoPlano(page, placa, cidade, uf, consultor, i);
+            r = await fluxoPlano(page, placa, cidade, uf, consultor, i, veiculo);
+            if (r && r.erro === "selecao_necessaria") { selecao = r.opcoes; break; }
             if (r === null) break;
             if (r.valorMensal) break;
             const semCidade = r.dbg && r.dbg.municipio && r.dbg.municipio.total === 0;
@@ -334,11 +497,12 @@ async function cotarTodos(env, placa, cidade, uf) {
         try { await page.close(); } catch (e) {}
       }
 
+      if (selecao) break;
       if (r === null) break;
       resultados.push(r);
     }
 
-    return resultados;
+    return { resultados, selecao };
   } finally {
     try { await browser.close(); } catch (e) {}
   }
@@ -350,7 +514,9 @@ async function diag(env, u) {
   const uf = (u.searchParams.get("uf") || "").toUpperCase();
   const rel = { placa, cidade, uf };
   try {
-    rel.resultados = await cotarTodos(env, placa, cidade, uf);
+    const saida = await cotarTodos(env, placa, cidade, uf, null);
+    rel.resultados = saida.resultados;
+    rel.selecao = saida.selecao;
     rel.planos = rel.resultados.filter((p) => p.valorMensal);
   } catch (e) {
     rel.erro = e.message;
@@ -746,6 +912,9 @@ async function cotacao(req, env) {
   const placa = String(body.placa || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 7);
   const cidade = String(body.cidade || "").trim();
   const uf = String(body.uf || "").trim().toUpperCase().slice(0, 2);
+  const veiculo = body.veiculo && (body.veiculo.id || body.veiculo.label)
+    ? { id: String(body.veiculo.id || ""), label: String(body.veiculo.label || "") } : null;
+  const manual = !!body.manual;
   if (placa.length !== 7) return json({ ok: false, mensagem: "Placa invalida." }, 400);
   if (cidade.length < 2) return json({ ok: false, mensagem: "Cidade invalida." }, 400);
 
@@ -770,11 +939,31 @@ async function cotacao(req, env) {
     mensagem: "Cotacao online. Placa " + placa + " em " + cidade + "/" + uf + "."
   }, env);
 
+  if (manual) {
+    return json({
+      ok: true,
+      leadId,
+      planos: [],
+      manual: true,
+      mensagem: "Recebemos os dados do seu veiculo. Um especialista vai continuar sua cotacao no WhatsApp em alguns minutos."
+    });
+  }
+
   let planos = [];
   let resultados = [];
   let erro = null;
   try {
-    resultados = await cotarTodos(env, placa, cidade, uf);
+    const saida = await cotarTodos(env, placa, cidade, uf, veiculo);
+    if (saida.selecao && saida.selecao.length) {
+      return json({
+        ok: true,
+        leadId,
+        precisaSelecao: true,
+        modelos: saida.selecao,
+        mensagem: "Encontramos mais de uma versao para essa placa. Qual e o seu veiculo?"
+      });
+    }
+    resultados = saida.resultados;
     planos = resultados.filter((p) => p.valorMensal);
   } catch (e) {
     erro = e.message;
@@ -782,14 +971,16 @@ async function cotacao(req, env) {
   }
 
   if (!planos.length) {
-    const mensagem = resultados.length > 0 && resultados.every((r) => r.erro === "sem planos disponiveis")
+    const semPlanos = resultados.length > 0 && resultados.every((r) => r.erro === "sem planos disponiveis");
+    const mensagem = semPlanos
       ? "Não localizamos planos para este veículo. Ele pode estar fora dos critérios de aceitação (idade, modelo ou categoria). Fale com um especialista para avaliar o caso."
       : "Sistema de cotacao fora do ar, um especialista vai te chamar no WhatsApp em 5 minutos.";
     return json({
       ok: true,
-      leadId: leadId,
+      leadId,
       planos: [],
-      erro: erro,
+      erro,
+      naoEncontrado: semPlanos,
       mensagem: mensagem
     });
   }
@@ -799,5 +990,8 @@ async function cotacao(req, env) {
     valor: planos[0].valorMensal || 0
   }, env);
 
-  return json({ ok: true, leadId: leadId, planos });
+  const veiculoCotado = veiculo
+    ? veiculo.label
+    : ((resultados.find((r) => r.dbg && r.dbg.veiculoEscolhido) || {}).dbg || {}).veiculoEscolhido || "";
+  return json({ ok: true, leadId, planos, veiculo: veiculoCotado });
 }
