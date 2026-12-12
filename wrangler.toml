@@ -7,8 +7,11 @@ compatibility_flags = ["nodejs_compat"]
 binding = "BROWSER"
 
 [vars]
-COTACAO_BASE_URL = "https://agv.evex7.com.br"
 ALLOWED_ORIGINS = "*"
+COTACAO_BASE_URL = "https://agv.evex7.com.br"
+DATASET_ID = "1352428926630025"
+HEAVEN_API_URL = "https://api.heavensender.com.br/api/crm/kanban/leads"
+TEST_BLOCKLIST = "31981020786,paulocardoso2202@gmail.com"
 
 [[kv_namespaces]]
 binding = "JOBS"
