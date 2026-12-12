@@ -9,7 +9,7 @@ const CONSULTORES = ["DELISANGELA", "PAULO"];
 const CORS = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, GET, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type"
+  "Access-Control-Allow-Headers": "Content-Type, X-Key"
 };
 
 function json(o, status = 200) {
@@ -53,6 +53,7 @@ export default {
     if (u.pathname === "/api/diag") return diag(env, u);
     if (u.pathname === "/api/diag-adesao") return diagAdesao(env, u);
     if (u.pathname === "/api/cotacao") return cotacao(req, env);
+    if (u.pathname === "/api/contratar" && req.method === "POST") return contratar(req, env);
     if (u.pathname === "/api/contratar") return json({ ok: false, mensagem: "Contratacao pelo WhatsApp." });
     return json({ ok: false, error: "not_found" }, 404);
   }
@@ -529,6 +530,146 @@ async function diagAdesao(env, u) {
       });
       return out;
     });
+
+  } catch (e) {
+    rel.erro = e.message;
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+  }
+
+  return json(rel);
+}
+
+async function contratar(req, env) {
+  const u = new URL(req.url);
+  const chave = u.searchParams.get("key") || req.headers.get("x-key") || "";
+
+  if (!env.CONTRATAR_KEY || chave !== env.CONTRATAR_KEY) {
+    return json({ ok: false, error: "not_found" }, 404);
+  }
+
+  let body = {};
+  try { body = await req.json(); } catch {}
+
+  const placa = String(body.placa || "").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 7);
+  const cpf = String(body.cpf || "").replace(/\D/g, "");
+
+  if (placa.length !== 7) return json({ ok: false, mensagem: "Placa invalida." }, 400);
+  if (cpf.length !== 11) return json({ ok: false, mensagem: "CPF invalido." }, 400);
+  if (!body.cnh || !body.cnh.base64) return json({ ok: false, mensagem: "CNH nao enviada." }, 400);
+  if (!body.crlv || !body.crlv.base64) return json({ ok: false, mensagem: "CRLV nao enviado." }, 400);
+
+  let browser;
+  const rel = { ok: false, passos: [] };
+
+  try {
+    browser = await puppeteer.launch(env.BROWSER);
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1366, height: 900 });
+
+    await fazerLogin(page, env);
+    rel.passos.push("login ok");
+
+    await page.goto(BASE + SIM, { waitUntil: "networkidle2", timeout: 45000 });
+    await sleep(4000);
+    rel.passos.push("lista aberta");
+
+    const abriu = await page.evaluate(() => {
+      const el = document.querySelector("#tabelaResultado\\:0\\:btnAdesaoOcr");
+      if (!el) return false;
+      el.click();
+      return true;
+    });
+    if (!abriu) throw new Error("botao de adesao nao encontrado");
+    await sleep(8000);
+    rel.passos.push("adesao aberta");
+
+    const preencheuCpf = await page.evaluate((v) => {
+      const el = document.querySelector('[name="j_idt3167:cpfCnpjCliente"]');
+      if (!el) return false;
+      el.focus();
+      el.value = v;
+      el.dispatchEvent(new Event("input", { bubbles: true }));
+      el.dispatchEvent(new Event("change", { bubbles: true }));
+      el.blur();
+      return true;
+    }, cpf);
+    rel.cpfPreenchido = preencheuCpf;
+    await sleep(2000);
+
+    await page.evaluate(() => {
+      const b = Array.from(document.querySelectorAll("button, a"))
+        .find((x) => /^\s*continuar\s*$/i.test((x.textContent || "").trim()));
+      if (b) b.click();
+    });
+    await sleep(10000);
+    rel.passos.push("tela de documentos");
+
+    const injetou = await page.evaluate((dados) => {
+      const resultado = [];
+
+      function porArquivo(nomeInput, arquivo) {
+        const input = document.querySelector('input[name="' + nomeInput + '"]');
+        if (!input) return { input: nomeInput, ok: false, motivo: "nao encontrado" };
+        try {
+          const bin = atob(arquivo.base64);
+          const bytes = new Uint8Array(bin.length);
+          for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+          const file = new File([bytes], arquivo.name || "documento", { type: arquivo.type || "application/octet-stream" });
+          const dt = new DataTransfer();
+          dt.items.add(file);
+          input.files = dt.files;
+          input.dispatchEvent(new Event("change", { bubbles: true }));
+          return { input: nomeInput, ok: true, tamanho: input.files.length };
+        } catch (e) {
+          return { input: nomeInput, ok: false, motivo: e.message };
+        }
+      }
+
+      resultado.push(porArquivo("fileUploadDocCnhRG_input", dados.cnh));
+      resultado.push(porArquivo("fileUploadCrlvNf_input", dados.crlv));
+      return resultado;
+    }, { cnh: body.cnh, crlv: body.crlv });
+
+    rel.upload = injetou;
+    await sleep(6000);
+    rel.passos.push("arquivos enviados");
+
+    await page.evaluate(() => {
+      const b = Array.from(document.querySelectorAll("button, a"))
+        .find((x) => /^\s*continuar\s*$/i.test((x.textContent || "").trim()));
+      if (b) b.click();
+    });
+    await sleep(12000);
+    rel.passos.push("tela de dados");
+
+    rel.texto = await page.evaluate(() =>
+      (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 2000)
+    );
+
+    rel.campos = await page.evaluate(() => {
+      const out = [];
+      document.querySelectorAll("input, select").forEach((el) => {
+        if (!el.name || el.type === "hidden" || el.type === "file") return;
+        out.push({
+          name: el.name,
+          type: el.type || el.tagName.toLowerCase(),
+          valor: el.value ? String(el.value).slice(0, 40) : ""
+        });
+      });
+      return out.slice(0, 50);
+    });
+
+    rel.erros = await page.evaluate(() => {
+      const out = [];
+      document.querySelectorAll(".ui-messages-error-summary, .ui-message-error-detail, .ui-messages-error-detail").forEach((e) => {
+        const t = (e.textContent || "").trim();
+        if (t) out.push(t);
+      });
+      return out;
+    });
+
+    rel.ok = true;
 
   } catch (e) {
     rel.erro = e.message;
