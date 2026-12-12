@@ -574,17 +574,36 @@ async function contratar(req, env) {
     await sleep(4000);
     rel.passos.push("lista aberta");
 
+    await page.evaluate(() => {
+      const sel = document.querySelector('[name="tabelaResultado_rppDD"]');
+      if (sel) {
+        sel.value = "25";
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+    });
+    await sleep(6000);
+
+    rel.textoLista = await page.evaluate(() =>
+      (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 1500)
+    );
+
     const botaoId = await page.evaluate((pl) => {
-      const linhas = Array.from(document.querySelectorAll("tr"));
-      for (const tr of linhas) {
-        if ((tr.textContent || "").toUpperCase().indexOf(pl) === -1) continue;
-        const btn = tr.querySelector("a[id*='btnAdesaoOcr']");
-        if (btn) return btn.id;
+      const botoes = Array.from(document.querySelectorAll("a[id*='btnAdesaoOcr']"));
+      for (const btn of botoes) {
+        let el = btn;
+        for (let i = 0; i < 12 && el; i++) {
+          if ((el.textContent || "").toUpperCase().indexOf(pl) !== -1) return btn.id;
+          el = el.parentElement;
+        }
       }
       return null;
     }, placa);
 
     rel.botaoEncontrado = botaoId;
+    rel.totalBotoes = await page.evaluate(() =>
+      document.querySelectorAll("a[id*='btnAdesaoOcr']").length
+    );
+
     if (!botaoId) throw new Error("simulacao da placa " + placa + " nao encontrada");
 
     const abriu = await page.evaluate((id) => {
