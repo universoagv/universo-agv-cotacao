@@ -574,26 +574,27 @@ async function contratar(req, env) {
     await sleep(4000);
     rel.passos.push("lista aberta");
 
-    const linha = await page.evaluate((pl) => {
+    const botaoId = await page.evaluate((pl) => {
       const linhas = Array.from(document.querySelectorAll("tr"));
-      for (let i = 0; i < linhas.length; i++) {
-        const t = (linhas[i].textContent || "").toUpperCase();
-        if (t.indexOf(pl) !== -1) return i;
+      for (const tr of linhas) {
+        if ((tr.textContent || "").toUpperCase().indexOf(pl) === -1) continue;
+        const btn = tr.querySelector("a[id*='btnAdesaoOcr']");
+        if (btn) return btn.id;
       }
-      return -1;
+      return null;
     }, placa);
 
-    rel.linhaEncontrada = linha;
-    if (linha < 0) throw new Error("simulacao da placa " + placa + " nao encontrada");
+    rel.botaoEncontrado = botaoId;
+    if (!botaoId) throw new Error("simulacao da placa " + placa + " nao encontrada");
 
-    const abriu = await page.evaluate((idx) => {
-      const el = document.querySelector("#tabelaResultado\\:" + idx + "\\:btnAdesaoOcr");
+    const abriu = await page.evaluate((id) => {
+      const el = document.getElementById(id);
       if (!el) return false;
       el.click();
       return true;
-    }, linha);
+    }, botaoId);
 
-    if (!abriu) throw new Error("botao de adesao nao encontrado na linha " + linha);
+    if (!abriu) throw new Error("botao de adesao nao encontrado");
     await sleep(8000);
     rel.passos.push("adesao aberta");
 
