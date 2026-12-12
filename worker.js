@@ -51,6 +51,7 @@ export default {
       });
     }
     if (u.pathname === "/api/diag") return diag(env, u);
+    if (u.pathname === "/api/diag-adesao") return diagAdesao(env, u);
     if (u.pathname === "/api/cotacao") return cotacao(req, env);
     if (u.pathname === "/api/contratar") return json({ ok: false, mensagem: "Contratacao pelo WhatsApp." });
     return json({ ok: false, error: "not_found" }, 404);
@@ -453,6 +454,56 @@ async function salvarHeaven(dados, env) {
   } catch (e) {
     return { ok: false, erro: e.message };
   }
+}
+
+async function diagAdesao(env, u) {
+  const placa = (u.searchParams.get("placa") || "").toUpperCase();
+  const rel = { placa: placa, passos: [] };
+  let browser;
+
+  try {
+    browser = await puppeteer.launch(env.BROWSER);
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1366, height: 900 });
+
+    await fazerLogin(page, env);
+    rel.passos.push("login ok");
+
+    await page.goto(BASE + SIM, { waitUntil: "networkidle2", timeout: 45000 });
+    await sleep(4000);
+    rel.passos.push("lista de simulacoes aberta");
+
+    rel.linhas = await page.evaluate(() => {
+      const t = (document.body.innerText || "").replace(/\s+/g, " ");
+      return t.slice(0, 1200);
+    });
+
+    rel.botoesAcoes = await page.evaluate(() => {
+      const out = [];
+      document.querySelectorAll("button, a").forEach((b) => {
+        const t = (b.textContent || "").trim();
+        if (/a[cç][oõ]es/i.test(t) || /ades[aã]o/i.test(t)) {
+          out.push({ tag: b.tagName, texto: t.slice(0, 40), id: b.id || "", cls: (b.className || "").slice(0, 40) });
+        }
+      });
+      return out.slice(0, 15);
+    });
+
+    rel.selects = await page.evaluate(() => {
+      return Array.from(document.querySelectorAll("select")).map((s) => ({
+        name: s.name,
+        id: s.id,
+        opcoes: Array.from(s.options).slice(0, 8).map((o) => ({ v: o.value, t: (o.textContent || "").trim() }))
+      }));
+    });
+
+  } catch (e) {
+    rel.erro = e.message;
+  } finally {
+    if (browser) await browser.close().catch(() => {});
+  }
+
+  return json(rel);
 }
 
 async function cotacao(req, env) {
