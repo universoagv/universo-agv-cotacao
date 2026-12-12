@@ -592,7 +592,9 @@ async function contratar(req, env) {
       for (const btn of botoes) {
         let el = btn;
         for (let i = 0; i < 12 && el; i++) {
-          if ((el.textContent || "").toUpperCase().indexOf(pl) !== -1) return btn.id;
+          const txt = (el.textContent || "").toUpperCase();
+          const qtd = el.querySelectorAll("a[id*='btnAdesaoOcr']").length;
+          if (txt.indexOf(pl) !== -1 && qtd === 1) return btn.id;
           el = el.parentElement;
         }
       }
