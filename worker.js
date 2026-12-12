@@ -457,8 +457,8 @@ async function salvarHeaven(dados, env) {
 }
 
 async function diagAdesao(env, u) {
-  const placa = (u.searchParams.get("placa") || "").toUpperCase();
-  const rel = { placa: placa, passos: [] };
+  const linha = Number(u.searchParams.get("linha") || "0");
+  const rel = { linha: linha, passos: [] };
   let browser;
 
   try {
@@ -471,30 +471,47 @@ async function diagAdesao(env, u) {
 
     await page.goto(BASE + SIM, { waitUntil: "networkidle2", timeout: 45000 });
     await sleep(4000);
-    rel.passos.push("lista de simulacoes aberta");
+    rel.passos.push("lista aberta");
 
-    rel.linhas = await page.evaluate(() => {
-      const t = (document.body.innerText || "").replace(/\s+/g, " ");
-      return t.slice(0, 1200);
+    const seletor = "#tabelaResultado\\:" + linha + "\\:btnAdesaoOcr";
+    const clicou = await page.evaluate((sel) => {
+      const el = document.querySelector(sel);
+      if (!el) return false;
+      el.click();
+      return true;
+    }, seletor);
+
+    rel.clicouAdesao = clicou;
+    await sleep(8000);
+    rel.passos.push("adesao acionada");
+
+    rel.texto = await page.evaluate(() =>
+      (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 1500)
+    );
+
+    rel.inputs = await page.evaluate(() => {
+      const out = [];
+      document.querySelectorAll("input, select, textarea").forEach((el) => {
+        if (!el.name || el.type === "hidden") return;
+        out.push({
+          name: el.name,
+          type: el.type || el.tagName.toLowerCase(),
+          id: el.id || "",
+          placeholder: el.placeholder || ""
+        });
+      });
+      return out.slice(0, 40);
     });
 
-    rel.botoesAcoes = await page.evaluate(() => {
+    rel.botoes = await page.evaluate(() => {
       const out = [];
       document.querySelectorAll("button, a").forEach((b) => {
         const t = (b.textContent || "").trim();
-        if (/a[cç][oõ]es/i.test(t) || /ades[aã]o/i.test(t)) {
-          out.push({ tag: b.tagName, texto: t.slice(0, 40), id: b.id || "", cls: (b.className || "").slice(0, 40) });
+        if (t.length > 0 && t.length < 40) {
+          out.push({ tag: b.tagName, texto: t, id: b.id || "" });
         }
       });
-      return out.slice(0, 15);
-    });
-
-    rel.selects = await page.evaluate(() => {
-      return Array.from(document.querySelectorAll("select")).map((s) => ({
-        name: s.name,
-        id: s.id,
-        opcoes: Array.from(s.options).slice(0, 8).map((o) => ({ v: o.value, t: (o.textContent || "").trim() }))
-      }));
+      return out.slice(0, 30);
     });
 
   } catch (e) {
