@@ -3,19 +3,19 @@ main = "worker.js"
 compatibility_date = "2026-01-01"
 compatibility_flags = ["nodejs_compat"]
 
-[browser]
-binding = "BROWSER"
-
-[vars]
-ALLOWED_ORIGINS = "*"
-COTACAO_BASE_URL = "https://agv.evex7.com.br"
-DATASET_ID = "1352428926630025"
-HEAVEN_API_URL = "https://api.heavensender.com.br/api/crm/kanban/leads"
-TEST_BLOCKLIST = "31981020786,paulocardoso2202@gmail.com"
+browser = { binding = "BROWSER" }
 
 [[kv_namespaces]]
 binding = "JOBS"
 id = "70106f631c594d668314e53d7c5a4419"
 
+# Variáveis de produção (definir no dashboard, não aqui):
+#   ALLOWED_ORIGINS, COTACAO_BASE_URL, DATASET_ID, HEAVEN_API_URL, TEST_BLOCKLIST
+#
+# Secrets (definir com: npx wrangler secret put <NOME>):
+#   COTACAO_LOGIN, COTACAO_SENHA, HEAVEN_API_TOKEN, META_ACCESS_TOKEN,
+#   CONTRATAR_KEY, DIAG_KEY, SITE_KEY, SITE_TOKEN
+
 [observability]
 enabled = true
+head_sampling_rate = 1

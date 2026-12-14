@@ -1,0 +1,14 @@
+name = "universo-agv-site"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[[services]]
+binding = "COTACAO"
+service = "universo-agv-cotacao-v3"
+
+# Secrets (definir com: npx wrangler secret put <NOME>):
+#   SITE_KEY, SITE_TOKEN
+
+[observability]
+enabled = true
+head_sampling_rate = 1
