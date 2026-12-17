@@ -21921,6 +21921,30 @@ async function fluxoUmPlano(page, placa, cidade, uf, consultor, veiculo, indice,
       await sleep(1200);
       opcoes = await lerOpcoesPlano(page);
       if (opcoes.length) break;
+      try {
+        const caminhao = await page.evaluate(() => {
+          const s = document.querySelector('[name="tipoCaminhaoArticulado_input"]');
+          if (!s) return null;
+          return { valor: s.value || "", opcoes: Array.from(s.options).filter((o) => o.value).map((o) => o.value) };
+        });
+        if (caminhao && caminhao.opcoes.length) {
+          const ordem = ["CAMINHAO", "CAVALO", "CARRETA"].filter((v) => caminhao.opcoes.includes(v));
+          if (ordem.length) {
+            const alvo = ordem[Math.floor(t / 4) % ordem.length];
+            if (alvo !== caminhao.valor) {
+              await page.select('[name="tipoCaminhaoArticulado_input"]', alvo);
+              dbg.tipoCaminhao = alvo;
+              await sleep(900);
+              await clicarBotao(page, "Continuar");
+              await sleep(1600);
+              opcoes = await lerOpcoesPlano(page);
+              if (opcoes.length) break;
+            }
+          }
+        }
+      } catch (e) {
+        dbg.tipoCaminhaoErro = e.message;
+      }
     }
   }
   if (opcoes.length && !dbg.veiculo) {
@@ -22020,6 +22044,30 @@ async function fluxoUmaAba(page, placa, cidade, uf, consultor, veiculo, dadosLea
       await sleep(1200);
       opcoes = await lerOpcoesPlano(page);
       if (opcoes.length) break;
+      try {
+        const caminhao = await page.evaluate(() => {
+          const s = document.querySelector('[name="tipoCaminhaoArticulado_input"]');
+          if (!s) return null;
+          return { valor: s.value || "", opcoes: Array.from(s.options).filter((o) => o.value).map((o) => o.value) };
+        });
+        if (caminhao && caminhao.opcoes.length) {
+          const ordem = ["CAMINHAO", "CAVALO", "CARRETA"].filter((v) => caminhao.opcoes.includes(v));
+          if (ordem.length) {
+            const alvo = ordem[Math.floor(t / 4) % ordem.length];
+            if (alvo !== caminhao.valor) {
+              await page.select('[name="tipoCaminhaoArticulado_input"]', alvo);
+              dbg.tipoCaminhao = alvo;
+              await sleep(900);
+              await clicarBotao(page, "Continuar");
+              await sleep(1600);
+              opcoes = await lerOpcoesPlano(page);
+              if (opcoes.length) break;
+            }
+          }
+        }
+      } catch (e) {
+        dbg.tipoCaminhaoErro = e.message;
+      }
     }
   }
 
@@ -22036,8 +22084,15 @@ async function fluxoUmaAba(page, placa, cidade, uf, consultor, veiculo, dadosLea
     return { fallback: true, dbg };
   }
   if (opcoes.length < 2) {
-    dbg.erro = "plano unico";
-    return { fallback: true, dbg };
+    await sleep(2500);
+    const releitura = await lerOpcoesPlano(page);
+    if (releitura.length > opcoes.length) opcoes = releitura;
+    dbg.releituraPlanoUnico = opcoes.length;
+    if (!opcoes.length) {
+      dbg.erro = "sem planos";
+      return { fallback: true, dbg };
+    }
+    dbg.log = (dbg.log || "") + " | plano unico aceito";
   }
 
   dbg.log = (dbg.log || "") + " | seguindo aba unica";
@@ -22069,14 +22124,14 @@ async function fluxoUmaAba(page, placa, cidade, uf, consultor, veiculo, dadosLea
 
     if (i < opcoes.length - 1) {
       const add = await page.evaluate(() => {
-        const els = Array.from(document.querySelectorAll("button, a"));
-        const b = els.find((x) => /adicionar novo plano/i.test((x.textContent || "")));
+        const els = Array.from(document.querySelectorAll("button, a, input[type=button], input[type=submit]"));
+        const b = els.find((x) => /adicionar novo plano/i.test(((x.textContent || "") + " " + (x.value || ""))));
         if (b) { b.click(); return true; }
         return false;
       });
       if (!add) {
-        dbg.erro = "botao adicionar nao encontrado";
-        return { fallback: true, planos, dbg };
+        dbg.avisoAdicionar = "botao adicionar nao encontrado - seguindo com " + planos.length + " planos";
+        break;
       }
       dbg["adicionar" + (i + 1)] = "clicado";
       const okAdd = await esperarPor(page, () => !!document.querySelector('[name="tipoCota_input"]'), 8000);
