@@ -1559,7 +1559,7 @@ body.modal-aberto .mobile-bar{display:none !important}
       var cob = "";
       if (p.coberturas && p.coberturas.length) {
         cob = '<ul class="plan-covers">' +
-          p.coberturas.slice(0, 14).map(function (c) {
+          p.coberturas.map(function (c) {
             return "<li>" + escapeHtml(c) + "</li>";
           }).join("") +
           "</ul>";

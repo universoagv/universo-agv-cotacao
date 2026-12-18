@@ -21618,6 +21618,7 @@ async function lerCoberturas(page) {
   });
 }
 __name(lerCoberturas, "lerCoberturas");
+
 async function lerErro(page) {
   return page.evaluate(() => {
     const seletores = [
@@ -21889,7 +21890,14 @@ async function registrarNaMesmaPagina(page, dados) {
 async function fluxoUmPlano(page, placa, cidade, uf, consultor, veiculo, indice, dadosLead) {
   const dbg = { consultorTentado: consultor, indice };
   await irParaSimulacao(page);
-  dbg.consultor = await autocomplete(page, "consultor_input", consultor);
+  dbg.consultor = await (await (async () => {
+    let c = await autocomplete(page, "consultor_input", consultor);
+    if (!c || !c.total) {
+      dbg.consultorFallback = consultor;
+      c = await autocomplete(page, "consultor_input", CONSULTORES[0]);
+    }
+    return c;
+  })());
   dbg.municipio = await autocomplete(page, "municipioCirculacao_input", titulo(cidade), uf);
   dbg.placa = await preencherPorNome(page, "placa", placa);
   await sleep(1800);
@@ -22003,7 +22011,14 @@ async function fluxoUmPlano(page, placa, cidade, uf, consultor, veiculo, indice,
 async function fluxoUmaAba(page, placa, cidade, uf, consultor, veiculo, dadosLead) {
   const dbg = { consultorTentado: consultor, modo: "uma_aba" };
   await irParaSimulacao(page);
-  dbg.consultor = await autocomplete(page, "consultor_input", consultor);
+  dbg.consultor = await (await (async () => {
+    let c = await autocomplete(page, "consultor_input", consultor);
+    if (!c || !c.total) {
+      dbg.consultorFallback = consultor;
+      c = await autocomplete(page, "consultor_input", CONSULTORES[0]);
+    }
+    return c;
+  })());
   dbg.municipio = await autocomplete(page, "municipioCirculacao_input", titulo(cidade), uf);
   dbg.placa = await preencherPorNome(page, "placa", placa);
   await sleep(1800);
@@ -22172,7 +22187,7 @@ async function fluxoUmaAba(page, placa, cidade, uf, consultor, veiculo, dadosLea
 
   return { planos, dbg, veiculo: dbg.veiculo || null };
 }
-async function cotarTodos(env2, placa, cidade, uf, veiculo, dadosLead) {
+async function cotarTodos(env2, placa, cidade, uf, veiculo, dadosLead, consultor) {
   if (!env2.BROWSER) throw new Error("binding BROWSER ausente");
   let browser = null;
   let reutilizada = false;
@@ -22220,7 +22235,7 @@ async function cotarTodos(env2, placa, cidade, uf, veiculo, dadosLead) {
       const pg = await browser.newPage();
       await pg.setViewport({ width: 1366, height: 900 });
       try {
-        uma = await fluxoUmaAba(pg, placa, cidade, uf, CONSULTORES[0], veiculo, dadosLead);
+        uma = await fluxoUmaAba(pg, placa, cidade, uf, (consultor || CONSULTORES[0]), veiculo, dadosLead);
       } finally {
         try { await pg.close(); } catch (e) {}
       }
@@ -22604,7 +22619,20 @@ async function contratar(req, env2) {
       return resultado;
     }, { cnh: body.cnh, crlv: body.crlv });
     rel.upload = injetou;
-    try { console.log("UPLOAD " + JSON.stringify(injetou)); } catch (e) {}
+    try { console.log("UPLOAD " + JSON.stringify(injetou));
+    try {
+      const estadoUpload = await page.evaluate(() => {
+        const r = {};
+        ["fileUploadDocCnhRG_input", "fileUploadCrlvNf_input"].forEach((id) => {
+          const el = document.getElementById(id);
+          r[id] = el ? { arquivos: el.files ? el.files.length : -1, nome: el.files && el.files[0] ? el.files[0].name : null } : "nao encontrado";
+        });
+        return r;
+      });
+      console.log("UPLOAD_ESTADO " + JSON.stringify(estadoUpload));
+    } catch (e) {
+      console.log("UPLOAD_ESTADO_ERRO " + e.message);
+    } } catch (e) {}
     await sleep(6e3);
     rel.passos.push("arquivos enviados");
     await page.evaluate(() => {
@@ -22665,6 +22693,7 @@ async function contratar(req, env2) {
     }
     try { rel.urlAposUpload = page.url(); } catch (e) {}
     rel.recebido = { cep: body.cep || "(vazio)", endereco: body.endereco || "(vazio)", numero: body.numero || "(vazio)", bairro: body.bairro || "(vazio)", cidade: body.cidade || "(vazio)", uf: body.uf || "(vazio)", telefone: body.telefone || "(vazio)", anoCrlv: body.anoCrlv || "(vazio)" };
+
     const setCep = await page.evaluate((v) => {
       const el2 = document.querySelector('[name="cepOcr"]');
       if (!el2) return false;
@@ -22732,6 +22761,23 @@ async function contratar(req, env2) {
       };
     }, { endereco: body.endereco || "", numero: body.numero || "", complemento: body.complemento || "", bairro: body.bairro || "", telefone: body.telefone || "", anoCrlv: body.anoCrlv || "", uf: body.uf || "" });
     await sleep(2000);
+    try {
+      const numeroReaplicado = await page.evaluate((v) => {
+        const el2 = document.querySelector('[name="numeroEnderecoOcr"]');
+        if (!el2) return "campo nao encontrado";
+        el2.focus();
+        el2.value = v;
+        el2.dispatchEvent(new Event("input", { bubbles: true }));
+        el2.dispatchEvent(new Event("change", { bubbles: true }));
+        el2.blur();
+        return el2.value;
+      }, body.numero || "");
+      console.log("NUMERO_REAPLICADO " + JSON.stringify({ valor: numeroReaplicado }));
+    } catch (e) {
+      console.log("NUMERO_REAPLICADO_ERRO " + e.message);
+    }
+    await sleep(1500);
+
     const numeroFinal = await page.evaluate((v) => {
       const el2 = document.querySelector('[name="numeroEnderecoOcr"]');
       if (!el2) return "campo nao encontrado";
@@ -22796,12 +22842,64 @@ async function contratar(req, env2) {
       });
       return out;
     });
+    try {
+      const telaAdesao = await page.evaluate(() => {
+        const campos = Array.from(document.querySelectorAll("input, select, textarea")).map((e) => ({
+          name: e.name || e.id || "",
+          tag: e.tagName,
+          type: e.type || "",
+          valor: String(e.value || "").slice(0, 60),
+          visivel: e.offsetParent !== null
+        })).filter((c) => c.name);
+        const botoes = Array.from(document.querySelectorAll("button, a, input[type=submit], input[type=button]"))
+          .map((e) => ({ tag: e.tagName, texto: String(e.textContent || e.value || "").trim().slice(0, 40), id: e.id || "" }))
+          .filter((b) => b.texto);
+        return { campos, botoes };
+      });
+      console.log("TELA_ADESAO " + JSON.stringify(telaAdesao));
+    } catch (e) {
+      console.log("TELA_ADESAO_ERRO " + e.message);
+    }
     rel.finalizou = await page.evaluate(() => {
-      const bs = Array.from(document.querySelectorAll("button, a")).filter((x) => /^\s*finalizar\s*$/i.test((x.textContent || "").trim()));
+      const bs = Array.from(document.querySelectorAll("button, a, input[type=submit], input[type=button]")).filter((x) => /^\s*finalizar\s*$/i.test((x.textContent || x.value || "").trim()));
       const b = bs[bs.length - 1];
       if (b) { b.click(); return bs.length; }
       return 0;
     });
+    console.log("FINALIZOU " + JSON.stringify({ botoes: rel.finalizou }));
+    try {
+      await sleep(6000);
+      rel.linkVistoria = await page.evaluate(() => {
+        const alvo = Array.from(document.querySelectorAll("input")).find((e) => /vistoria/i.test(String(e.value || "")));
+        return alvo ? alvo.value : null;
+      });
+      rel.assinaturaAberta = await page.evaluate(() => {
+        const bs = Array.from(document.querySelectorAll("button, a, input[type=button], input[type=submit]"));
+        const b = bs.find((x) => /assinatura\s*digital/i.test(((x.textContent || "") + " " + (x.value || "")).trim()));
+        if (b) { b.click(); return true; }
+        return false;
+      });
+      await sleep(4000);
+      rel.solicitacaoEnviada = await page.evaluate(() => {
+        const bs = Array.from(document.querySelectorAll("button, a, input[type=button], input[type=submit]"));
+        const b = bs.find((x) => /enviar\s*nova\s*solicita/i.test(((x.textContent || "") + " " + (x.value || "")).trim()));
+        if (b) { b.click(); return true; }
+        return false;
+      });
+      await sleep(6000);
+      rel.linkAssinatura = await page.evaluate(() => {
+        const alvo = Array.from(document.querySelectorAll("input")).find((e) => /agv\.evex7\.com\.br\/associacoes/i.test(String(e.value || "")));
+        return alvo ? alvo.value : null;
+      });
+      console.log("LINKS_ADESAO " + JSON.stringify({
+        vistoria: rel.linkVistoria,
+        assinatura: rel.linkAssinatura,
+        abriu: rel.assinaturaAberta,
+        enviou: rel.solicitacaoEnviada
+      }));
+    } catch (e) {
+      console.log("LINKS_ADESAO_ERRO " + e.message);
+    }
     await sleep(18000);
     rel.textoFinal = await page.evaluate(() => (document.body.innerText || "").replace(/\s+/g, " ").slice(0, 2500));
     rel.links = await page.evaluate(() => Array.from(document.querySelectorAll("a")).map((a) => ({ texto: (a.textContent || "").replace(/\s+/g, " ").trim().slice(0, 60), href: a.href || "" })).filter((x) => x.href && x.href.indexOf("javascript") !== 0 && x.href.indexOf("#") !== 0).slice(0, 30));
@@ -23024,7 +23122,7 @@ async function cotacao(req, env2) {
     valor: 0
   };
   await enviarMeta("Lead", dadosLead, env2);
-  await salvarHeaven({
+  const heaven = await salvarHeaven({
     nome: body.nome,
     whatsapp: body.whatsapp,
     email: body.email,
@@ -23033,6 +23131,26 @@ async function cotacao(req, env2) {
     modelo: body.modelo || "",
     mensagem: "Cotacao online. Placa " + placa + " em " + cidade + "/" + uf + "."
   }, env2);
+  let consultorCrm = "";
+  try {
+    const u = heaven && heaven.data && heaven.data.assignedUser;
+    if (u && u.name) consultorCrm = String(u.name).trim().split(/\s+/)[0].toUpperCase();
+  } catch (e) {}
+  if (!consultorCrm) {
+    try {
+      const tel = String(body.whatsapp || "").replace(/\D/g, "");
+      if (tel) {
+        const r2 = await fetch("https://api.heavensender.com.br/api/crm/kanban/leads/by-phone/" + tel, {
+          headers: { Authorization: "Bearer " + env2.HEAVEN_API_TOKEN },
+          signal: AbortSignal.timeout(3000)
+        });
+        const d2 = await r2.json();
+        const u2 = d2 && d2.assignedUser;
+        if (u2 && u2.name) consultorCrm = String(u2.name).trim().split(/\s+/)[0].toUpperCase();
+      }
+    } catch (e) {}
+  }
+  const consultor = consultorCrm || CONSULTORES[0];
   if (manual) {
     return json({
       ok: true,
@@ -23047,7 +23165,7 @@ async function cotacao(req, env2) {
   let erro = null;
   let veiculoDetectado = "";
   try {
-    const saida = await cotarTodos(env2, placa, cidade, uf, veiculo, { nome: body.nome, email: body.email, whatsapp: body.whatsapp });
+    const saida = await cotarTodos(env2, placa, cidade, uf, veiculo, { nome: body.nome, email: body.email, whatsapp: body.whatsapp }, consultor);
     if (saida.selecao && saida.selecao.length) {
       return json({
         ok: true,
